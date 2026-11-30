@@ -19,6 +19,7 @@ struct w5_managed_serving_operation {
     bool submitted;
     bool completed;
     bool model_released;
+    bool local;
     bool output_visible;
     bool sealed;
 };
@@ -102,6 +103,40 @@ int w5_managed_serving_prepare(
         request->artifact_fingerprint, request->requester_cna,
         request->metadata, request->metadata_bytes, request->metadata_iova,
         &operation->model);
+}
+
+int w5_managed_serving_prepare_local(
+    const struct w5_managed_serving_request *request,
+    const void *payload, size_t payload_bytes,
+    struct w5_managed_serving_operation **operation_out)
+{
+    struct w5_managed_serving_operation *operation;
+    int rc;
+
+    if (!request || !request->writer || !payload || !payload_bytes ||
+        payload_bytes > request->output_capacity || !operation_out) return -EINVAL;
+    *operation_out = NULL;
+    operation = calloc(1, sizeof(*operation));
+    if (!operation) return -ENOMEM;
+    *operation_out = operation;
+    operation->request = *request;
+    operation->local = true;
+    operation->model_released = true;
+    rc = llm_infer_decode_range_result(payload, payload_bytes, request->output_offset,
+        &request->expected, &operation->result.decoded);
+    if (rc) return rc;
+    if (operation->result.decoded.serialized_bytes != payload_bytes) return -EPROTO;
+    rc = w5_managed_object_acquire_cpu(request->writer, request->output_offset,
+        payload_bytes, MEM_SERVICE_CLIENT_MAP_READ | MEM_SERVICE_CLIENT_MAP_WRITE,
+        &operation->cpu, &operation->cpu_view);
+    if (rc) return rc;
+    memcpy(operation->cpu_view.base, payload, payload_bytes);
+    rc = w5_managed_object_publish_range(request->writer, operation->cpu,
+        request->output_offset, payload_bytes, operation->result.decoded.serialized_checksum);
+    if (rc) return rc;
+    operation->completed = true;
+    operation->output_visible = true;
+    return 0;
 }
 
 int w5_managed_serving_submit(
@@ -206,7 +241,8 @@ int w5_managed_serving_finish(
     int rc;
     if (!operation || !result_out || !status_out || !operation->completed ||
         operation->sealed ||
-        !lingqu_shmem_pto_completion_succeeded(&operation->result.completion))
+        (!operation->local &&
+         !lingqu_shmem_pto_completion_succeeded(&operation->result.completion)))
         return -EINVAL;
     if (!operation->model_released) {
         rc = w5_managed_model_release(operation->model);

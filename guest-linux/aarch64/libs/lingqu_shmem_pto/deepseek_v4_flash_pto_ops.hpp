@@ -11,6 +11,9 @@
 #include <stdexcept>
 #include <vector>
 
+#ifdef __CPU_SIM
+#define PTO_CPU_LEGACY_LAZY_TILE_STORAGE
+#endif
 #include <pto/pto-inst.hpp>
 
 namespace lingqu::deepseek_v4_flash_pto {

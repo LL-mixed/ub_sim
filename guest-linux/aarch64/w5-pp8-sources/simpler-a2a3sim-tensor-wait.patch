@@ -1,0 +1,5 @@
+--- a/src/a2a3/platform/include/common/platform_config.h
++++ b/src/a2a3/platform/include/common/platform_config.h
+@@ -99 +99 @@
+-constexpr int32_t PLATFORM_SIM_TENSOR_DATA_WAIT_TIMEOUT_MS = 30000;
++constexpr int32_t PLATFORM_SIM_TENSOR_DATA_WAIT_TIMEOUT_MS = 600000;

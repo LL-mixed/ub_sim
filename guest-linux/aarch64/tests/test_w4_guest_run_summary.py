@@ -173,7 +173,7 @@ class W4GuestRunSummaryTest(unittest.TestCase):
                 "[w4_guest] stage model_terminal_logits_observation "
                 "local=node1 step=1 token=3644 runner_up=2813 margin_milli=33 "
                 "text_checksum=0x22 piece_word0=0x6c61626f6c67a0c4 "
-                "piece_word1=0x0 source=managed_callable4_logits status=ok\n",
+                "piece_word1=0x0 source=managed_pypto_logits status=ok\n",
                 encoding="utf-8",
             )
             result = subprocess.run(

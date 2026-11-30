@@ -115,6 +115,74 @@ Run the same model profile on two or three simulated nodes:
 ./guest-linux/aarch64/scripts/run_w5_cluster_config.sh --nodes 3 /path/to/w5.env
 ```
 
+### Qwen3-14B PyPTO Serving on eight guests
+
+Start from a checkout of this repository. The PP8 entrypoint initializes the
+submodules used by this demo. It builds the PyPTO Python environment in an
+openEuler build container and uses the existing guest and QEMU build scripts.
+Supply the full checkpoint, an openEuler AArch64 qcow2 image, and an AArch64
+GCC 15 toolchain prefix with the `aarch64-conda-linux-gnu-*` executables.
+The Linux AArch64 host needs KVM, Docker, the native guest build prerequisites,
+and `sudo -n` for Docker, the guest launcher, and the read-only model mount.
+Use `--busybox` to supply a static AArch64 BusyBox when the guest builder needs it.
+
+```sh
+./guest-linux/aarch64/scripts/run_w5_pypto_pp8.py \
+  --model /path/to/Qwen3-14B \
+  --open-euler-image /path/to/rootfs.qcow2 \
+  --gcc-toolchain /path/to/gcc15
+```
+
+The demo uses one rank and five layers per guest and generates two tokens
+from `Huawei is`. The W5 result includes the token IDs and completion records
+for all eight guests. Guest and launcher logs are written by the existing W5
+harness under `guest-linux/aarch64/logs/` and `guest-linux/aarch64/out/`.
+Use `--prepare-only` to fetch sources and build the guest Python environment.
+The optional `--source-mirror` accepts a directory of Git mirrors named
+`OWNER/REPO.git` for restricted networks. The launcher downloads and checks
+the official PTOAS 0.67 AArch64 Python 3.12 wheel. Use `--ptoas-wheel` to supply
+a local copy of that same wheel. The default build image uses a fixed digest.
+The launcher checks out the public dependency pins and applies the
+[PP8 source patches](../guest-linux/aarch64/w5-pp8-sources/README.md) in the
+build workspace.
+
+### Use an existing PyPTO Serving guest workspace
+
+For Qwen3-14B model execution in PyPTO Serving, use openEuler with
+`SIM_W5_PYPTO_WORKER` set to `pypto-worker` inside `SIM_GUEST_WORKSPACE`.
+The workspace is mounted at `/work` on each guest. The launcher prepares the
+guest-compatible PyPTO/Simpler environment, then dispatches the rank and its
+compute worker to the two installed CLI entrypoints:
+
+```sh
+if [ "${1:-}" = w5-rank ]; then
+    exec pypto-serving "$@"
+fi
+exec pypto-serving-w5-worker "$@"
+```
+
+The openEuler launcher builds and stages `libw5_pypto_rank.so`.
+`pypto-serving w5-rank --library /opt/ub_sim/libw5_pypto_rank.so` runs the request
+and calls the W5 object and sampling interfaces in-process.
+Place `w5-worker.json` in the workspace with `model`
+set to the guest-visible full checkpoint and `max_seq_len` set to the context
+limit. The rank starts the worker for its assigned layer range, publishes and
+resolves hidden, KV and sampled-token objects, and calls the W5 sampler.
+The worker converts the FP16 hidden and FP32 KV object payloads to its own
+activation and paged BF16 KV layouts using local copies.
+KVM deployments require QEMU's Arm MMIO handler to support the
+`gsva-cpu-window` region used for imported Memory Service objects.
+
+Use `SIM_W5_PYPTO_RESTART_AFTER_PREFILL=1` for the restart check. The scheduler
+closes the worker after publishing the first range, then starts a new worker
+for decode. The `stage_complete` and `kv_restored` records expose the worker PID
+and the hash of the KV object across the restart. Run the two-token check with:
+
+```sh
+./guest-linux/aarch64/scripts/run_w5_cluster_config.sh \
+  --nodes 2 --steps 2 --managed-serving --model-io bulk /path/to/w5.env
+```
+
 Legacy prefix-cache and GSVA-KV regression matrices must select their old
 execution path explicitly:
 

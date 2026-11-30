@@ -54,6 +54,8 @@ LINGQU_SHMEM_PTO_SRCS := \
 	$(LINGQU_SHMEM_PTO_DIR)/w5_managed_request_guest.c \
 	$(LINGQU_SHMEM_PTO_DIR)/w5_managed_runtime_obmm.c \
 	$(LINGQU_SHMEM_PTO_DIR)/w5_managed_serving_guest.c \
+	$(LINGQU_SHMEM_PTO_DIR)/w5_managed_rank_io.c \
+	$(ROOT)/components/llm_infer/llm_sampler.c \
 	$(LINGQU_SHMEM_PTO_DIR)/lingqu_shmem.c \
 	$(LINGQU_SHMEM_PTO_DIR)/lingqu_shmem_pto_guest.c \
 	$(LINGQU_SHMEM_PTO_DIR)/lingqu_shmem_pto_endpoint.c \
@@ -70,6 +72,36 @@ linqu_llm_infer: llm_infer.c $(MEM_SERVICE) $(MEM_SERVICE_CLUSTER_UTILS) $(MEM_S
 	$(CC) $(CFLAGS) -I$(ROOT) -I$(ROOT)/.. -I$(ROOT)/libs/obmm_queue -I$(ROOT)/apps/obmm_queue -I$(MEM_SERVICE_ROOT) -I$(MEM_SERVICE_ROOT)/libs/obmm_queue -I$(LINGQU_SHMEM_PTO_DIR) -I$(ROOT)/libs/obmm_async -I$(ROOT)/../../crates/sim-qemu/include $(OBMM_CFLAGS) $^ $(OBMM_SRCS) $(OBMM_LDLIBS) -lm -o $@
 
 clean:
-	rm -f linqu_llm_infer
+	rm -f linqu_llm_infer libw5_pypto_rank.so
 
-.PHONY: all clean
+W5_RANK_SRCS := \
+	$(LLM_INFER) $(ROOT)/components/llm_infer/llm_sampler.c \
+	$(addprefix $(LINGQU_SHMEM_PTO_DIR)/,w5_pypto_rank.c w5_pypto_worker.c \
+	w5_managed_rank_io.c w5_managed_model_guest.c w5_managed_object_guest.c \
+	w5_managed_request_guest.c w5_managed_runtime_obmm.c w5_managed_serving_guest.c \
+	w5_managed_timing.c lingqu_shmem_pto_endpoint.c lingqu_shmem_mem_service.c \
+	lingqu_shmem_mem_service_obmm.c lingqu_shmem.c lingqu_shmem_pto_guest.c) \
+	$(ROOT)/libs/obmm_async/obmm_async.c $(ROOT)/libs/obmm_async/obmm_async_aarch64.S \
+	$(MEM_SERVICE_CLIENT) $(MEM_SERVICE_WIRE_CLIENT) $(MEM_SERVICE_METADATA) \
+	$(MEM_SERVICE_ALLOCATION) $(MEM_SERVICE_PROVIDER_DIRECTORY) $(MEM_SERVICE_PROVIDER) \
+	$(MEM_SERVICE_KEYS) $(MEM_SERVICE_OBJECT_REFS) $(MEM_SERVICE_OBMM_OBJECTS) \
+	$(MEM_SERVICE_MAPPING_OWNER) $(MEM_SERVICE_PROVIDER_OBMM) $(MEM_SERVICE_RECORDS) \
+	$(MEM_SERVICE) $(MEM_SERVICE_CLUSTER_UTILS) $(MEM_SERVICE_CLUSTER_PAYLOAD) \
+	$(MEM_SERVICE_CLUSTER_READ) $(MEM_SERVICE_CLUSTER_RUNTIME) $(MEM_SERVICE_CLUSTER_QUEUE) \
+	$(MEM_SERVICE_CLUSTER_OBSERVE) $(MEM_SERVICE_OBMM_OBJECT_FLOW) $(MEM_SERVICE_PROFILE) \
+	$(MEM_SERVICE_UB_SSD_GSVA_BACKEND) $(MEM_SERVICE_UB_SSD_GSVA_IO) \
+	$(MEM_SERVICE_QWEN3_RECORDS) $(MEM_SERVICE_QWEN3_RUNTIME) $(MEM_SERVICE_QWEN3)
+
+W5_RANK_LIBRARY ?= libw5_pypto_rank.so
+w5-pypto-rank: $(W5_RANK_LIBRARY)
+
+$(W5_RANK_LIBRARY): $(W5_RANK_SRCS) $(OBMM_SRCS) \
+	$(wildcard $(LINGQU_SHMEM_PTO_DIR)/*.h $(ROOT)/components/llm_infer/*.h)
+	$(CC) $(filter-out -static,$(CFLAGS)) -fPIC -shared -Wl,-z,defs \
+		-I$(ROOT) -I$(ROOT)/.. -I$(ROOT)/libs/obmm_queue -I$(ROOT)/apps/obmm_queue \
+		-I$(MEM_SERVICE_ROOT) -I$(MEM_SERVICE_ROOT)/libs/obmm_queue \
+		-I$(LINGQU_SHMEM_PTO_DIR) -I$(ROOT)/libs/obmm_async \
+		-I$(ROOT)/../../crates/sim-qemu/include $(OBMM_CFLAGS) \
+		$(W5_RANK_SRCS) $(OBMM_SRCS) $(OBMM_LDLIBS) -lm -o $@
+
+.PHONY: all clean w5-pypto-rank

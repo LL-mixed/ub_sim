@@ -46,6 +46,12 @@ int w5_managed_serving_prepare(
     const struct w5_managed_serving_request *request,
     struct w5_managed_serving_operation **operation_out);
 
+/* Publish a locally produced range block with the same W5 object contract. */
+int w5_managed_serving_prepare_local(
+    const struct w5_managed_serving_request *request,
+    const void *payload, size_t payload_bytes,
+    struct w5_managed_serving_operation **operation_out);
+
 int w5_managed_serving_submit(
     struct w5_managed_serving_operation *operation);
 

@@ -150,7 +150,10 @@ def parse_run_logs(run_dir, expected_steps, node_ids):
                     "model_terminal_token_result_publish" in clean_line
                     or (
                         "model_terminal_logits_observation" in clean_line
-                        and "source=managed_callable4_logits" in clean_line
+                        and any(
+                            f"source={source} " in clean_line
+                            for source in ("managed_callable4_logits", "managed_pypto_logits")
+                        )
                     )
                 ):
                     fields = parse_pairs(clean_line)

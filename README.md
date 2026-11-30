@@ -10,6 +10,21 @@
 4. 启动双节点 / 4 节点 / 8 节点
 5. 自动化验证使用 headless 模式；人工调试时可通过 tmux 或串口端口与 guest 交互
 
+## Qwen3-14B 八节点流水线
+
+从 `ub_sim` 的普通检出运行下面这条命令。它会初始化所需的子模块、构建 guest
+环境，并用 PyPTO Serving 和 Memory Service 运行八个 openEuler guest，每个
+guest 负责一个流水线阶段，合计生成两个 token。
+
+```sh
+./guest-linux/aarch64/scripts/run_w5_pypto_pp8.py \
+  --model /path/to/Qwen3-14B \
+  --open-euler-image /path/to/rootfs.qcow2 \
+  --gcc-toolchain /path/to/gcc15
+```
+
+运行条件及日志位置见 [W5 手动运行指南](docs/w5_manual_serving_run.md#qwen3-14b-pypto-serving-on-eight-guests)。
+
 ## 目录说明
 
 - `guest-linux/aarch64/`

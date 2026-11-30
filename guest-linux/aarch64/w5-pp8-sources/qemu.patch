@@ -1,0 +1,2032 @@
+diff --git a/hw/core/machine-qmp-cmds.c b/hw/core/machine-qmp-cmds.c
+index 3b019221cb..ea68180680 100644
+--- a/hw/core/machine-qmp-cmds.c
++++ b/hw/core/machine-qmp-cmds.c
+@@ -10,0 +11 @@
++#include "qemu/accel.h"
+@@ -242,2 +243,3 @@ KvmInfo *qmp_query_kvm(Error **errp)
+-    info->enabled = false;
+-    info->present = false;
++    info->enabled = object_dynamic_cast(OBJECT(current_accel()),
++                                        ACCEL_CLASS_NAME("kvm")) != NULL;
++    info->present = accel_find("kvm") != NULL;
+diff --git a/hw/ub/hisi/ubc_msgq.c b/hw/ub/hisi/ubc_msgq.c
+index 70850f093f..993842a359 100644
+--- a/hw/ub/hisi/ubc_msgq.c
++++ b/hw/ub/hisi/ubc_msgq.c
+@@ -885,0 +886,7 @@ void ub_link_process_incoming_message(BusControllerState *s, UBLinkState *link)
++                    if (magic == UB_ATOMIC_REQUEST_MAGIC ||
++                        magic == UB_ATOMIC_RESPONSE_MAGIC) {
++                        ubc_handle_atomic(s->ubc_dev, payload, payload_len,
++                                          header->nth.scna);
++                        g_free(buf);
++                        continue;
++                    }
+diff --git a/hw/ub/ub_ubc.c b/hw/ub/ub_ubc.c
+index f0b9397516..7d61955bcf 100644
+--- a/hw/ub/ub_ubc.c
++++ b/hw/ub/ub_ubc.c
+@@ -12256,0 +12257,178 @@ static void obmm_export_register(const SimDecObmmBootstrapRecord *record)
++/* Resolve the export token through the UMMU, then operate on its actual RAM.
++ * A bounce buffer or MMIO read/write pair cannot provide atomicity against
++ * concurrently running KVM vCPUs. The host atomic shares their RAM backing. */
++static bool ubc_atomic_owner_add(BusControllerDev *ubc,
++                                 const UbAtomicRequest *req, uint64_t *old)
++{
++    ObmmExportEntry *entry;
++    UMMUTidOverrideScope scope;
++    MemoryRegion *mr;
++    hwaddr offset, length = req->bytes;
++    void *ptr;
++    bool ok = false;
++    RCU_READ_LOCK_GUARD();
++
++    if (!ub_atomic_valid(req) || !ubc->ummu ||
++        G_BYTE_ORDER != G_LITTLE_ENDIAN ||
++        gsva_home_overlaps(&ubc->gsva_home, req->address, req->bytes)) {
++        return false;
++    }
++    entry = obmm_export_lookup(req->address, req->bytes, req->token);
++    if (!entry || entry->generation != req->export_generation ||
++        entry->export_mem_id != req->export_id ||
++        entry->export_cna != ubc->parent.cna) {
++        return false;
++    }
++    scope = ummu_dma_tid_override_enter(ubc->ummu, req->token);
++    mr = address_space_translate(ubc_dma_as(ubc), req->address, &offset,
++                                 &length, true, MEMTXATTRS_UNSPECIFIED);
++    if (memory_region_is_ram(mr) && !memory_region_is_rom(mr) &&
++        length >= req->bytes && !(offset & (req->bytes - 1))) {
++        ptr = (uint8_t *)memory_region_get_ram_ptr(mr) + offset;
++        if (req->bytes == 4) {
++            *old = qatomic_fetch_add((uint32_t *)ptr, (uint32_t)req->operand);
++        } else {
++            *old = qatomic_fetch_add((uint64_t *)ptr, req->operand);
++        }
++        memory_region_set_dirty(mr, offset, req->bytes);
++        ok = true;
++    }
++    ummu_dma_tid_override_leave(ubc->ummu, scope);
++    return ok;
++}
++
++void ubc_handle_atomic(BusControllerDev *ubc, const uint8_t *payload,
++                       uint32_t length, uint32_t peer)
++{
++    UbAtomicRequest req;
++    UbAtomicResponse resp;
++    UbAtomicReceipt *receipt;
++    UbAtomicAdmission admission;
++    UBLinkState *link;
++    uint32_t magic;
++
++    if (!ubc || !payload || length < sizeof(magic) || !peer) {
++        return;
++    }
++    memcpy(&magic, payload, sizeof(magic));
++    if (magic == UB_ATOMIC_RESPONSE_MAGIC && length == sizeof(resp)) {
++        memcpy(&resp, payload, sizeof(resp));
++        if (ubc->atomic_pending && ubc->atomic_peer == peer &&
++            ub_atomic_completion_matches(&resp, &ubc->atomic_request)) {
++            ubc->atomic_response = resp;
++            ubc->atomic_pending = false;
++        }
++        return;
++    }
++    if (magic != UB_ATOMIC_REQUEST_MAGIC || length != sizeof(req)) {
++        return;
++    }
++    memcpy(&req, payload, sizeof(req));
++    resp = (UbAtomicResponse) {
++        .magic = UB_ATOMIC_RESPONSE_MAGIC, .version = 1,
++        .incarnation = req.incarnation, .sequence = req.sequence, .status = 1,
++    };
++    admission = ub_atomic_admit(ubc->atomic_receipts, peer, &req, &receipt);
++    if (admission == UB_ATOMIC_REPLAY) {
++        resp = receipt->response;
++    } else if (admission == UB_ATOMIC_NEW) {
++        resp.status = ubc_atomic_owner_add(ubc, &req, &resp.previous) ? 0 : 1;
++        *receipt = (UbAtomicReceipt) { .peer = peer, .request = req,
++                                      .response = resp };
++    }
++    link = ubc_find_active_link(ubc, &peer);
++    if (link) {
++        ubc_send_msg_over_link(ubc, link, peer, UBC_MSG_SUB_SIM_DEC_BATCH,
++                               &resp, sizeof(resp));
++    }
++}
++
++bool ubc_sim_dec_atomic_add(uint64_t local_pa, unsigned bytes,
++                            uint64_t operand, uint64_t *previous)
++{
++    SimDecMapEntry *entry;
++    BusControllerDev *ubc;
++    UBLinkState *link;
++    UbAtomicRequest request = { .magic = UB_ATOMIC_REQUEST_MAGIC,
++                                .version = 1, .bytes = bytes,
++                                .operand = operand };
++    uint64_t offset;
++    uint32_t peer;
++    int64_t deadline;
++
++    if (!g_sim_decoder || !g_sim_decoder->bcs || !previous ||
++        (bytes != 4 && bytes != 8) || (local_pa & (bytes - 1))) {
++        return false;
++    }
++    ubc = g_sim_decoder->bcs->ubc_dev;
++    if (!ubc || ubc->atomic_pending || ubc->atomic_failed ||
++        ubc->atomic_sequence == UINT64_MAX) {
++        return false;
++    }
++    entry = sim_dec_find_entry_by_pa(local_pa);
++    if (!entry || !entry->active || local_pa < entry->local_pa ||
++        bytes > entry->size || entry->page_cache || entry->sync_valid_len ||
++        entry->cache_policy == SIM_DEC_CACHE_POLICY_DIRECTORY_MESI ||
++        (entry->access_flags & SIM_DEC_GVA_ACCESS_READ_ONLY)) {
++        return false;
++    }
++    offset = local_pa - entry->local_pa;
++    if (offset > entry->size - bytes ||
++        entry->remote_uba > UINT64_MAX - offset) {
++        return false;
++    }
++    if (!ubc->atomic_incarnation) {
++        do {
++            ubc->atomic_incarnation = ((uint64_t)g_random_int() << 32) |
++                                       g_random_int();
++        } while (!ubc->atomic_incarnation);
++    }
++    request.incarnation = ubc->atomic_incarnation;
++    request.sequence = ++ubc->atomic_sequence;
++    request.address = entry->remote_uba + offset;
++    request.token = entry->token_id;
++    request.export_id = entry->remote_export_mem_id;
++    request.export_generation = entry->remote_export_generation;
++    peer = entry->dcna;
++    if (!ub_atomic_valid(&request)) {
++        return false;
++    }
++    if (peer == ubc->parent.cna) {
++        return ubc_atomic_owner_add(ubc, &request, previous);
++    }
++    link = ubc_find_active_link(ubc, &peer);
++    if (!link) {
++        return false;
++    }
++    ubc->atomic_request = request;
++    ubc->atomic_peer = peer;
++    ubc->atomic_pending = true;
++    memset(&ubc->atomic_response, 0, sizeof(ubc->atomic_response));
++    if (ubc_send_msg_over_link(ubc, link, peer, UBC_MSG_SUB_SIM_DEC_BATCH,
++                               &request, sizeof(request)) < 0) {
++        goto uncertain;
++    }
++    deadline = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 30000;
++    while (ubc->atomic_pending &&
++           qemu_clock_get_ms(QEMU_CLOCK_REALTIME) < deadline) {
++        ub_fm_poll_rx_links_now();
++        ubc_sim_dec_process_wait_links(g_sim_decoder->bcs, ubc, link);
++    }
++    if (ubc->atomic_pending) {
++        goto uncertain;
++    }
++    if (ubc->atomic_response.status) {
++        return false;
++    }
++    *previous = ubc->atomic_response.previous;
++    return true;
++
++uncertain:
++    /* No retry and no further atomic operations until device teardown. */
++    ubc->atomic_pending = false;
++    ubc->atomic_failed = true;
++    qemu_log("UB_ATOMIC_UNCERTAIN peer=%#x sequence=%" PRIu64 "\n",
++             peer, request.sequence);
++    return false;
++}
++
+diff --git a/hw/ub/ub_ummu.c b/hw/ub/ub_ummu.c
+index b5ec3a7307..34cda90a6a 100644
+--- a/hw/ub/ub_ummu.c
++++ b/hw/ub/ub_ummu.c
+@@ -678,4 +678 @@ static guint ummu_iotlb_key_hash(gconstpointer v)
+-    const UMMUIOTLBKey *key = v;
+-    guint32 h = (guint32)(key->iova >> 32) ^ (guint32)key->iova;
+-    h ^= (guint32)key->tecte_tag << 16 | key->tg << 8 | key->level;
+-    return h;
++    return ummu_translation_key_hash(v);
+@@ -686,3 +683 @@ static gboolean ummu_iotlb_key_equal(gconstpointer a, gconstpointer b)
+-    const UMMUIOTLBKey *ka = a, *kb = b;
+-    return ka->iova == kb->iova && ka->tecte_tag == kb->tecte_tag &&
+-           ka->tg == kb->tg && ka->level == kb->level;
++    return ummu_translation_key_equal(a, b);
+@@ -2655 +2650,2 @@ static UMMUTLBEntry *ummu_iotlb_lookup(UMMUState *s, hwaddr iova,
+-                                        uint8_t granule_sz)
++                                        uint8_t granule_sz, uint32_t tid,
++                                        uint64_t table_base)
+@@ -2666,0 +2663,2 @@ static UMMUTLBEntry *ummu_iotlb_lookup(UMMUState *s, hwaddr iova,
++            .tid = tid,
++            .table_base = table_base,
+@@ -2683,0 +2682 @@ static void ummu_iotlb_insert(UMMUState *s, UMMUTLBEntry *new_entry)
++    UMMUTLBEntry *previous;
+@@ -2685,4 +2684 @@ static void ummu_iotlb_insert(UMMUState *s, UMMUTLBEntry *new_entry)
+-    key->iova = new_entry->entry.iova;
+-    key->tecte_tag = new_entry->tecte_tag;
+-    key->tg = new_entry->granule - 12;
+-    key->level = new_entry->level;
++    *key = new_entry->key;
+@@ -2689,0 +2686,5 @@ static void ummu_iotlb_insert(UMMUState *s, UMMUTLBEntry *new_entry)
++    previous = g_hash_table_lookup(s->iotlb, key);
++    if (previous) {
++        QTAILQ_REMOVE(&s->iotlb_lru, previous, lru_next);
++        g_hash_table_remove(s->iotlb, key);
++    }
+@@ -2694 +2695,2 @@ static void ummu_iotlb_insert(UMMUState *s, UMMUTLBEntry *new_entry)
+-            g_hash_table_remove(s->iotlb, victim);
++            QTAILQ_REMOVE(&s->iotlb_lru, victim, lru_next);
++            g_hash_table_remove(s->iotlb, &victim->key);
+@@ -2707,0 +2710,5 @@ void ummu_iotlb_inv_all(UMMUState *s)
++typedef struct UMMUTagInvalidation {
++    UMMUState *state;
++    uint16_t tag;
++} UMMUTagInvalidation;
++
+@@ -2712,2 +2719,7 @@ static gboolean ummu_iotlb_inv_tecte_tag_cb(gpointer key, gpointer value,
+-    uint16_t tag = *(uint16_t *)user_data;
+-    return k->tecte_tag == tag;
++    UMMUTagInvalidation *invalidation = user_data;
++    UMMUTLBEntry *entry = value;
++    if (k->tecte_tag != invalidation->tag) {
++        return false;
++    }
++    QTAILQ_REMOVE(&invalidation->state->iotlb_lru, entry, lru_next);
++    return true;
+@@ -2717,0 +2730 @@ void ummu_iotlb_inv_tecte_tag(UMMUState *s, uint16_t tecte_tag)
++    UMMUTagInvalidation invalidation = { .state = s, .tag = tecte_tag };
+@@ -2719 +2732 @@ void ummu_iotlb_inv_tecte_tag(UMMUState *s, uint16_t tecte_tag)
+-                                &tecte_tag);
++                                &invalidation);
+@@ -2835 +2848,2 @@ do_translation:
+-                                                  cfg->tct_tgs);
++                                                  cfg->tct_tgs, cfg->tid,
++                                                  cfg->tct_ttba);
+@@ -2850,0 +2865,8 @@ do_translation:
++                .key = {
++                    .iova = entry.iova,
++                    .table_base = cfg->tct_ttba,
++                    .tid = cfg->tid,
++                    .tecte_tag = cfg->tecte_tag,
++                    .tg = cfg->tct_tgs - 12,
++                    .level = ptw_info.level,
++                },
+diff --git a/include/hw/ub/ub_atomic.h b/include/hw/ub/ub_atomic.h
+new file mode 100644
+index 0000000000..28991e85d0
+--- /dev/null
++++ b/include/hw/ub/ub_atomic.h
+@@ -0,0 +1,96 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef HW_UB_ATOMIC_H
++#define HW_UB_ATOMIC_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++/* Carried by SIM_DEC_BATCH; unknown peers reject this versioned magic. */
++#define UB_ATOMIC_REQUEST_MAGIC 0x55424151U
++#define UB_ATOMIC_RESPONSE_MAGIC 0x55424152U
++#define UB_ATOMIC_PEERS 64
++
++typedef struct UbAtomicRequest {
++    uint32_t magic, version;
++    uint64_t incarnation, sequence;
++    uint64_t address, export_generation, export_id, operand;
++    uint32_t token, bytes;
++} UbAtomicRequest;
++
++typedef struct UbAtomicResponse {
++    uint32_t magic, version;
++    uint64_t incarnation, sequence, previous;
++    uint32_t status, reserved;
++} UbAtomicResponse;
++
++typedef struct UbAtomicReceipt {
++    uint32_t peer;
++    UbAtomicRequest request;
++    UbAtomicResponse response;
++} UbAtomicReceipt;
++
++typedef enum UbAtomicAdmission {
++    UB_ATOMIC_REJECT,
++    UB_ATOMIC_NEW,
++    UB_ATOMIC_REPLAY,
++} UbAtomicAdmission;
++
++static inline bool ub_atomic_valid(const UbAtomicRequest *r)
++{
++    return r && r->magic == UB_ATOMIC_REQUEST_MAGIC && r->version == 1 &&
++           r->incarnation && r->sequence && r->token &&
++           r->export_generation && r->export_id &&
++           (r->bytes == 4 || r->bytes == 8) &&
++           !(r->address & (r->bytes - 1)) &&
++           r->address <= UINT64_MAX - r->bytes;
++}
++
++/* A peer incarnation is fixed until device teardown. Receipts never evict:
++ * delayed/repeated messages cannot become new writes after a cache rollover.
++ * The caller serializes admission, execution and receipt publication. */
++static inline UbAtomicAdmission ub_atomic_admit(
++    UbAtomicReceipt receipts[UB_ATOMIC_PEERS], uint32_t peer,
++    const UbAtomicRequest *request, UbAtomicReceipt **receipt)
++{
++    UbAtomicReceipt *empty = NULL;
++    unsigned i;
++
++    *receipt = NULL;
++    if (!peer || !ub_atomic_valid(request)) {
++        return UB_ATOMIC_REJECT;
++    }
++    for (i = 0; i < UB_ATOMIC_PEERS; i++) {
++        UbAtomicReceipt *r = &receipts[i];
++        if (r->peer == peer) {
++            if (r->request.incarnation != request->incarnation ||
++                request->sequence < r->request.sequence) {
++                return UB_ATOMIC_REJECT;
++            }
++            if (request->sequence == r->request.sequence) {
++                if (memcmp(&r->request, request, sizeof(*request))) {
++                    return UB_ATOMIC_REJECT;
++                }
++                *receipt = r;
++                return UB_ATOMIC_REPLAY;
++            }
++            *receipt = r;
++            return UB_ATOMIC_NEW;
++        }
++        if (!r->peer && !empty) {
++            empty = r;
++        }
++    }
++    *receipt = empty;
++    return empty ? UB_ATOMIC_NEW : UB_ATOMIC_REJECT;
++}
++
++static inline bool ub_atomic_completion_matches(
++    const UbAtomicResponse *r, const UbAtomicRequest *request)
++{
++    return r->magic == UB_ATOMIC_RESPONSE_MAGIC && r->version == 1 &&
++           !r->reserved && r->incarnation == request->incarnation &&
++           r->sequence == request->sequence && r->status <= 1;
++}
++
++#endif
+diff --git a/include/hw/ub/ub_kvm_fast.h b/include/hw/ub/ub_kvm_fast.h
+new file mode 100644
+index 0000000000..ed445b50cb
+--- /dev/null
++++ b/include/hw/ub/ub_kvm_fast.h
+@@ -0,0 +1,284 @@
++/* Bounded AArch64 EL0 MMIO emulation without a complete vCPU state transfer.
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef HW_UB_KVM_FAST_H
++#define HW_UB_KVM_FAST_H
++
++#include "hw/ub/ub_kvm_mmio.h"
++
++typedef bool (*UbKvmAtomicAccess)(void *, uint64_t, unsigned, uint64_t,
++                                 uint64_t *);
++
++typedef struct UbKvmFastState {
++    uint64_t pc, pstate, sctlr, tcr, ttbr0, fault_ipa;
++} UbKvmFastState;
++
++enum UbKvmTranslationResult {
++    UB_KVM_TRANSLATION_UNSUPPORTED,
++    UB_KVM_TRANSLATION_MALFORMED,
++    UB_KVM_TRANSLATION_RAM_ERROR,
++    UB_KVM_TRANSLATION_INVALID,
++    UB_KVM_TRANSLATION_OK,
++};
++
++typedef struct UbKvmTranslation {
++    enum UbKvmTranslationResult result;
++    unsigned level;
++    uint64_t slot, descriptor;
++} UbKvmTranslation;
++
++typedef struct UbKvmFastOps {
++    void *opaque;
++    bool (*read_gpr)(void *, unsigned, uint64_t *);
++    bool (*write_gpr)(void *, unsigned, uint64_t);
++    bool (*read_vector)(void *, unsigned, uint8_t [16]);
++    bool (*write_vector)(void *, unsigned, const uint8_t [16]);
++    bool (*write_pc)(void *, uint64_t);
++    bool (*read_ram)(void *, uint64_t, uint8_t *, unsigned);
++    UbKvmMemoryAccess memory;
++    UbKvmAtomicAccess atomic;
++    void (*fetch_failed)(void *, const UbKvmFastState *,
++                         const UbKvmTranslation *);
++} UbKvmFastOps;
++
++enum UbKvmFastResult {
++    UB_KVM_FAST_UNSUPPORTED = 0,
++    UB_KVM_FAST_HANDLED = 1,
++    UB_KVM_FAST_RETRY = 2,
++    UB_KVM_FAST_FAULT = -1,
++    UB_KVM_FAST_REGISTER_ERROR = -2,
++};
++
++#define UB_KVM_FETCH_RETRY_LIMIT 16
++
++static inline enum UbKvmFastResult
++ub_kvm_fast_limit_retry(const UbKvmFastState *s, enum UbKvmFastResult result,
++                        uint64_t key[3], unsigned *attempts)
++{
++    if (result != UB_KVM_FAST_RETRY) {
++        *attempts = 0;
++        return result;
++    }
++    if (!*attempts || key[0] != s->pc || key[1] != s->fault_ipa ||
++        key[2] != s->ttbr0) {
++        key[0] = s->pc;
++        key[1] = s->fault_ipa;
++        key[2] = s->ttbr0;
++        *attempts = 0;
++    }
++    if (*attempts >= UB_KVM_FETCH_RETRY_LIMIT) {
++        return UB_KVM_FAST_FAULT;
++    }
++    ++*attempts;
++    return UB_KVM_FAST_RETRY;
++}
++
++static inline bool ub_kvm_fast_supported(const UbKvmFastState *s)
++{
++    /* EL0t, enabled little-endian stage 1, 4 KiB / 48-bit TTBR0, no LPA2.
++     * Other translation regimes use the architecture's complete state path.
++     */
++    return !(s->pstate & 0x1f) && (s->sctlr & 1) &&
++           !(s->sctlr & (UINT64_C(1) << 24)) &&
++           (s->tcr & 63) == 16 && !(s->tcr & (UINT64_C(1) << 7)) &&
++           !(s->tcr & (UINT64_C(3) << 14)) &&
++           ((s->tcr >> 32) & 7) <= 5 &&
++           !(s->tcr & (UINT64_C(1) << 59));
++}
++
++static inline bool ub_kvm_fast_translate_observed(const UbKvmFastState *s,
++                                                 const UbKvmFastOps *ops,
++                                                 uint64_t address, uint64_t *pa,
++                                                 UbKvmTranslation *trace)
++{
++    static const unsigned physical_bits[] = {32, 36, 40, 42, 44, 48};
++    const uint64_t descriptor_address = UINT64_C(0x0000fffffffff000);
++    uint64_t address_mask, table;
++    unsigned level;
++
++    *trace = (UbKvmTranslation){.result = UB_KVM_TRANSLATION_UNSUPPORTED,
++                                .level = 4};
++
++    if (!ub_kvm_fast_supported(s)) {
++        return false;
++    }
++    trace->result = UB_KVM_TRANSLATION_MALFORMED;
++    address_mask = ((UINT64_C(1) << physical_bits[(s->tcr >> 32) & 7]) - 1) &
++                   descriptor_address;
++    if ((s->ttbr0 & descriptor_address & ~address_mask) ||
++        (s->ttbr0 & UINT64_C(0xffe))) {
++        return false;
++    }
++    table = s->ttbr0 & address_mask;
++    if (s->tcr & (UINT64_C(1) << 37)) {
++        address &= UINT64_C(0x00ffffffffffffff);
++    }
++    if (address >> 48) {
++        return false;
++    }
++    for (level = 0; level < 4; level++) {
++        unsigned shift = 39 - level * 9;
++        uint64_t slot = table + ((address >> shift) & 511) * 8;
++        uint64_t descriptor = 0;
++        uint8_t bytes[8];
++        unsigned i;
++
++        trace->level = level;
++        trace->slot = slot;
++        trace->descriptor = 0;
++        if (!ops->read_ram(ops->opaque, slot, bytes, sizeof(bytes))) {
++            trace->result = UB_KVM_TRANSLATION_RAM_ERROR;
++            return false;
++        }
++        for (i = 0; i < 8; i++) {
++            descriptor |= (uint64_t)bytes[i] << (i * 8);
++        }
++        trace->descriptor = descriptor;
++        if (!(descriptor & 1)) {
++            trace->result = UB_KVM_TRANSLATION_INVALID;
++            return false;
++        }
++        if (descriptor & descriptor_address & ~address_mask) {
++            return false;
++        }
++        if (level == 3 || !(descriptor & 2)) {
++            uint64_t mask = (UINT64_C(1) << shift) - 1;
++            if (level == 0 || (level == 3 && !(descriptor & 2)) ||
++                ((descriptor & address_mask) & mask)) {
++                return false;
++            }
++            *pa = (descriptor & address_mask) | (address & mask);
++            trace->result = UB_KVM_TRANSLATION_OK;
++            return true;
++        }
++        table = descriptor & address_mask;
++    }
++    return false;
++}
++
++static inline bool ub_kvm_fast_translate(const UbKvmFastState *s,
++                                        const UbKvmFastOps *ops,
++                                        uint64_t address, uint64_t *pa)
++{
++    UbKvmTranslation trace;
++    return ub_kvm_fast_translate_observed(s, ops, address, pa, &trace);
++}
++
++typedef struct UbKvmFastMemory {
++    const UbKvmFastState *state;
++    const UbKvmFastOps *ops;
++} UbKvmFastMemory;
++
++static inline bool ub_kvm_fast_memory(void *opaque, uint64_t address,
++                                     uint8_t *data, unsigned bytes, bool write)
++{
++    UbKvmFastMemory *m = opaque;
++    uint64_t pa;
++    if ((address & 4095) + bytes > 4096 ||
++        !ub_kvm_fast_translate(m->state, m->ops, address, &pa) ||
++        pa != m->state->fault_ipa) {
++        return false;
++    }
++    return m->ops->memory(m->ops->opaque, pa, data, bytes, write);
++}
++
++static inline enum UbKvmFastResult
++ub_kvm_fast_execute(const UbKvmFastState *s, const UbKvmFastOps *ops)
++{
++    uint64_t regs[32] = {0}, instruction_pa, previous, pa;
++    uint8_t vectors[32][16] = {{0}}, instruction[4];
++    uint32_t insn;
++    unsigned rn, rm, i;
++    UbKvmAccess access;
++    UbKvmAtomic atomic;
++    UbKvmFastMemory memory = {s, ops};
++    UbKvmTranslation trace;
++
++    if (!ub_kvm_fast_supported(s) || (s->pc & 3)) {
++        return UB_KVM_FAST_UNSUPPORTED;
++    }
++    if (!ub_kvm_fast_translate_observed(s, ops, s->pc, &instruction_pa, &trace) ||
++        !ops->read_ram(ops->opaque, instruction_pa, instruction, 4)) {
++        if (trace.result == UB_KVM_TRANSLATION_OK) {
++            trace.result = UB_KVM_TRANSLATION_RAM_ERROR;
++        }
++        if (ops->fetch_failed) {
++            ops->fetch_failed(ops->opaque, s, &trace);
++        }
++        /* A concurrent invalidation can clear this PTE after KVM fetched
++         * the instruction. No access has occurred: request instruction-fault
++         * delivery with the unchanged PC as the guest's return address.
++         */
++        if (trace.result == UB_KVM_TRANSLATION_INVALID && trace.level == 3 &&
++            trace.descriptor == 0) {
++            return UB_KVM_FAST_RETRY;
++        }
++        return UB_KVM_FAST_UNSUPPORTED;
++    }
++    insn = (uint32_t)instruction[0] | (uint32_t)instruction[1] << 8 |
++           (uint32_t)instruction[2] << 16 | (uint32_t)instruction[3] << 24;
++    rn = (insn >> 5) & 31;
++    rm = (insn >> 16) & 31;
++    if (!ops->read_gpr(ops->opaque, rn, &regs[rn])) {
++        return UB_KVM_FAST_UNSUPPORTED;
++    }
++    if (((insn & UINT32_C(0x3f20fc00)) == UINT32_C(0x38200000) ||
++         (insn & UINT32_C(0x3b200c00)) == UINT32_C(0x38200800)) &&
++        rm != 31 && rm != rn &&
++        !ops->read_gpr(ops->opaque, rm, &regs[rm])) {
++        return UB_KVM_FAST_UNSUPPORTED;
++    }
++    if (ub_kvm_decode_atomic(insn, regs, &atomic)) {
++        if (!ub_kvm_fast_translate(s, ops, atomic.address, &pa) ||
++            pa != s->fault_ipa ||
++            !ops->atomic(ops->opaque, pa, atomic.bytes, atomic.operand, &previous)) {
++            return UB_KVM_FAST_FAULT;
++        }
++        if (atomic.rt != 31 &&
++            !ops->write_gpr(ops->opaque, atomic.rt,
++                            atomic.bytes == 4 ? (uint32_t)previous : previous)) {
++            return UB_KVM_FAST_REGISTER_ERROR;
++        }
++    } else {
++        if (!ub_kvm_decode(insn, regs, &access)) {
++            return UB_KVM_FAST_UNSUPPORTED;
++        }
++        if (!access.load) {
++            for (i = 0; i < access.count; i++) {
++                unsigned reg = i ? access.rt2 : access.rt;
++                if (access.vector) {
++                    if (!ops->read_vector(ops->opaque, reg, vectors[reg])) {
++                        return UB_KVM_FAST_UNSUPPORTED;
++                    }
++                } else if (reg != 31 && reg != rn &&
++                           !ops->read_gpr(ops->opaque, reg, &regs[reg])) {
++                    return UB_KVM_FAST_UNSUPPORTED;
++                }
++            }
++        }
++        if (!ub_kvm_execute(&access, regs, vectors, ub_kvm_fast_memory, &memory)) {
++            return UB_KVM_FAST_FAULT;
++        }
++        if (access.load) {
++            for (i = 0; i < access.count; i++) {
++                unsigned reg = i ? access.rt2 : access.rt;
++                if (access.vector) {
++                    if (!ops->write_vector(ops->opaque, reg, vectors[reg])) {
++                        return UB_KVM_FAST_REGISTER_ERROR;
++                    }
++                } else if (reg != 31 &&
++                           !ops->write_gpr(ops->opaque, reg, regs[reg])) {
++                    return UB_KVM_FAST_REGISTER_ERROR;
++                }
++            }
++        }
++        if (access.update &&
++            !ops->write_gpr(ops->opaque, access.rn, regs[access.rn])) {
++            return UB_KVM_FAST_REGISTER_ERROR;
++        }
++    }
++    return ops->write_pc(ops->opaque, s->pc + 4) ?
++           UB_KVM_FAST_HANDLED : UB_KVM_FAST_REGISTER_ERROR;
++}
++
++#endif
+diff --git a/include/hw/ub/ub_kvm_mmio.h b/include/hw/ub/ub_kvm_mmio.h
+new file mode 100644
+index 0000000000..ed9cbe5d9b
+--- /dev/null
++++ b/include/hw/ub/ub_kvm_mmio.h
+@@ -0,0 +1,199 @@
++/* AArch64 ordinary load/store decoding for UB KVM MMIO exits.
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef HW_UB_KVM_MMIO_H
++#define HW_UB_KVM_MMIO_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++typedef struct UbKvmAccess {
++    uint64_t address;
++    uint64_t writeback;
++    unsigned rn, rt, rt2, bytes, count;
++    bool load, vector, sign, word, update;
++} UbKvmAccess;
++
++typedef struct UbKvmAtomic {
++    uint64_t address, operand;
++    unsigned rt, bytes;
++} UbKvmAtomic;
++
++/* LSE LDADD{A,L,AL}, including STADD aliases. Exclusives and other RMW
++ * operations stay unsupported rather than losing their atomic semantics. */
++static inline bool ub_kvm_decode_atomic(uint32_t insn, const uint64_t regs[32],
++                                        UbKvmAtomic *a)
++{
++    unsigned rn = (insn >> 5) & 31, rs = (insn >> 16) & 31;
++    unsigned size = insn >> 30;
++    if ((insn & UINT32_C(0x3f20fc00)) != UINT32_C(0x38200000) ||
++        size < 2 || (rn == 31 && (regs[31] & 15))) {
++        return false;
++    }
++    a->address = regs[rn];
++    a->operand = rs == 31 ? 0 : regs[rs];
++    a->bytes = 1U << size;
++    a->rt = insn & 31;
++    return !(a->address & (a->bytes - 1)) &&
++           a->address <= UINT64_MAX - a->bytes;
++}
++
++static inline int64_t ub_kvm_sext(uint32_t value, unsigned bits)
++{
++    uint32_t sign = UINT32_C(1) << (bits - 1);
++    return (int64_t)(value & (sign - 1)) - (int64_t)(value & sign);
++}
++
++static inline bool ub_kvm_decode(uint32_t insn, const uint64_t regs[32],
++                                 UbKvmAccess *out)
++{
++    UbKvmAccess a = {0};
++    unsigned size = insn >> 30;
++    unsigned opc = (insn >> 22) & 3;
++    unsigned mode;
++    int64_t offset;
++    bool post = false;
++
++    a.rn = (insn >> 5) & 31;
++    a.rt = insn & 31;
++    a.vector = (insn >> 26) & 1;
++    a.count = 1;
++    if ((insn & UINT32_C(0x3f9ffc00)) == UINT32_C(0x089ffc00)) {
++        /* LDAR / STLR; the caller provides full barriers around MMIO. */
++        a.load = (insn >> 22) & 1;
++        a.bytes = 1U << size;
++        a.word = a.load && size < 3;
++        offset = 0;
++    } else if ((insn & 0x3b000000) == 0x39000000 ||
++        (insn & 0x3b200000) == 0x38000000 ||
++        (insn & 0x3b200c00) == 0x38200800) {
++        a.load = opc & 1;
++        if (a.vector) {
++            if (opc >= 2 && size != 0) {
++                return false;
++            }
++            a.bytes = 1U << (size + ((opc >> 1) * 4));
++        } else {
++            if ((opc == 2 && size == 3) || (opc == 3 && size >= 2)) {
++                return false;
++            }
++            a.bytes = 1U << size;
++            a.load = opc != 0;
++            a.sign = opc >= 2;
++            a.word = (opc == 1 && size < 3) || opc == 3;
++        }
++        if ((insn & 0x3b200c00) == 0x38200800) {
++            unsigned rm = (insn >> 16) & 31;
++            unsigned option = (insn >> 13) & 7;
++            unsigned scale = a.vector ? size + ((opc >> 1) * 4) : size;
++            uint64_t index = rm == 31 ? 0 : regs[rm];
++
++            /* Register offsets accept UXTW, LSL, SXTW and SXTX only. */
++            if (!(option & 2)) {
++                return false;
++            }
++            if (option == 2) {
++                index = (uint32_t)index;
++            } else if (option == 6) {
++                index = (uint64_t)ub_kvm_sext((uint32_t)index, 32);
++            }
++            offset = (int64_t)(index << ((insn & (1U << 12)) ? scale : 0));
++        } else if (insn & (UINT32_C(1) << 24)) {
++            offset = ((insn >> 10) & 4095) * a.bytes;
++        } else {
++            mode = (insn >> 10) & 3;
++            if (mode == 2) {
++                return false;
++            }
++            a.update = mode != 0;
++            post = mode == 1;
++            offset = ub_kvm_sext((insn >> 12) & 511, 9);
++        }
++    } else if ((insn & 0x3a000000) == 0x28000000) {
++        a.count = 2;
++        a.rt2 = (insn >> 10) & 31;
++        a.load = (insn >> 22) & 1;
++        mode = (insn >> 23) & 3;
++        if (mode == 0 || size == 3 ||
++            (!a.vector && size == 1 && !a.load)) {
++            return false;
++        }
++        a.bytes = a.vector ? 4U << size : size == 2 ? 8 : 4;
++        a.sign = !a.vector && size == 1;
++        a.word = !a.vector && size == 0;
++        a.update = mode != 2;
++        post = mode == 1;
++        offset = ub_kvm_sext((insn >> 15) & 127, 7) * a.bytes;
++        if (a.load && a.rt == a.rt2) {
++            return false;
++        }
++    } else {
++        return false;
++    }
++    if (a.update && !a.vector && a.rn != 31 &&
++        (a.rn == a.rt || (a.count == 2 && a.rn == a.rt2))) {
++        return false;
++    }
++    a.writeback = regs[a.rn] + offset;
++    a.address = post ? regs[a.rn] : a.writeback;
++    if ((a.rn == 31 && (regs[31] & 15)) ||
++        (a.address & (a.bytes - 1)) ||
++        a.address > UINT64_MAX - a.bytes * a.count) {
++        return false;
++    }
++    *out = a;
++    return true;
++}
++
++/* The callback accepts the complete bounded access before changing memory. */
++typedef bool (*UbKvmMemoryAccess)(void *, uint64_t, uint8_t *, unsigned, bool);
++
++static inline bool ub_kvm_execute(const UbKvmAccess *a, uint64_t regs[32],
++                                  uint8_t vectors[32][16],
++                                  UbKvmMemoryAccess access, void *opaque)
++{
++    uint8_t data[32] = {0};
++    unsigned i, j;
++
++    if (!a->load) {
++        for (i = 0; i < a->count; i++) {
++            unsigned reg = i ? a->rt2 : a->rt;
++            if (a->vector) {
++                memcpy(data + i * a->bytes, vectors[reg], a->bytes);
++            } else {
++                uint64_t value = reg == 31 ? 0 : regs[reg];
++                for (j = 0; j < a->bytes; j++) {
++                    data[i * a->bytes + j] = value >> (j * 8);
++                }
++            }
++        }
++    }
++    if (!access(opaque, a->address, data, a->bytes * a->count, !a->load)) {
++        return false;
++    }
++    if (a->load) {
++        for (i = 0; i < a->count; i++) {
++            unsigned reg = i ? a->rt2 : a->rt;
++            if (a->vector) {
++                memset(vectors[reg], 0, 16);
++                memcpy(vectors[reg], data + i * a->bytes, a->bytes);
++            } else if (reg != 31) {
++                uint64_t value = 0;
++                for (j = 0; j < a->bytes; j++) {
++                    value |= (uint64_t)data[i * a->bytes + j] << (j * 8);
++                }
++                if (a->sign && (value & (UINT64_C(1) << (a->bytes * 8 - 1)))) {
++                    value |= UINT64_MAX << (a->bytes * 8);
++                }
++                regs[reg] = a->word ? (uint32_t)value : value;
++            }
++        }
++    }
++    if (a->update) {
++        regs[a->rn] = a->writeback;
++    }
++    return true;
++}
++
++#endif
+diff --git a/include/hw/ub/ub_ubc.h b/include/hw/ub/ub_ubc.h
+index 475325ff94..62ac31aadc 100644
+--- a/include/hw/ub/ub_ubc.h
++++ b/include/hw/ub/ub_ubc.h
+@@ -32,0 +33 @@
++#include "hw/ub/ub_atomic.h"
+@@ -313,0 +315,6 @@ typedef struct BusControllerDev {
++    UbAtomicReceipt atomic_receipts[UB_ATOMIC_PEERS];
++    uint64_t atomic_incarnation, atomic_sequence;
++    bool atomic_pending, atomic_failed;
++    uint32_t atomic_peer;
++    UbAtomicRequest atomic_request;
++    UbAtomicResponse atomic_response;
+@@ -659,0 +667,4 @@ void ubc_handle_gsva_io(BusControllerDev *ubc_dev, const uint8_t *payload,
++void ubc_handle_atomic(BusControllerDev *ubc_dev, const uint8_t *payload,
++                       uint32_t payload_len, uint32_t peer_cna);
++bool ubc_sim_dec_atomic_add(uint64_t local_pa, unsigned bytes,
++                            uint64_t operand, uint64_t *previous);
+diff --git a/include/hw/ub/ub_ummu.h b/include/hw/ub/ub_ummu.h
+index 96c5effc7c..1f108fffae 100644
+--- a/include/hw/ub/ub_ummu.h
++++ b/include/hw/ub/ub_ummu.h
+@@ -25,0 +26 @@
++#include "hw/ub/ub_ummu_iotlb_key.h"
+@@ -31,7 +31,0 @@
+-typedef struct UMMUIOTLBKey {
+-    uint64_t iova;
+-    uint16_t tecte_tag;
+-    uint8_t tg;
+-    uint8_t level;
+-} UMMUIOTLBKey;
+-
+@@ -39,0 +34 @@ typedef struct UMMUTLBEntry {
++    UMMUIOTLBKey key;
+diff --git a/include/hw/ub/ub_ummu_iotlb_key.h b/include/hw/ub/ub_ummu_iotlb_key.h
+new file mode 100644
+index 0000000000..e63c6b61af
+--- /dev/null
++++ b/include/hw/ub/ub_ummu_iotlb_key.h
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef HW_UB_UMMU_IOTLB_KEY_H
++#define HW_UB_UMMU_IOTLB_KEY_H
++#include <stdbool.h>
++#include <stdint.h>
++
++typedef struct UMMUIOTLBKey {
++    uint64_t iova, table_base;
++    uint32_t tid;
++    uint16_t tecte_tag;
++    uint8_t tg, level;
++} UMMUIOTLBKey;
++
++static inline uint32_t ummu_translation_key_hash(const UMMUIOTLBKey *k)
++{
++    return (uint32_t)(k->iova >> 32) ^ (uint32_t)k->iova ^
++           (uint32_t)(k->table_base >> 32) ^ (uint32_t)k->table_base ^
++           k->tid * UINT32_C(2654435761) ^
++           ((uint32_t)k->tecte_tag << 16 | k->tg << 8 | k->level);
++}
++
++static inline bool ummu_translation_key_equal(const UMMUIOTLBKey *a,
++                                              const UMMUIOTLBKey *b)
++{
++    return a->iova == b->iova && a->table_base == b->table_base &&
++           a->tid == b->tid && a->tecte_tag == b->tecte_tag &&
++           a->tg == b->tg && a->level == b->level;
++}
++#endif
+diff --git a/linux-headers/asm-arm64/ptrace.h b/linux-headers/asm-arm64/ptrace.h
+index 87b3a8b77d..8c71ae1e13 100644
+--- a/linux-headers/asm-arm64/ptrace.h
++++ b/linux-headers/asm-arm64/ptrace.h
+@@ -15 +15,2 @@ struct user_fpsimd_state {
+-    uint64_t vregs[64];
++    /* KVM register IDs use both the 16-byte stride and the ABI alignment. */
++    unsigned __int128 vregs[32];
+diff --git a/target/arm/cpu.h b/target/arm/cpu.h
+index c1170af11a..188de09a41 100644
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -1057,0 +1058,4 @@ struct ArchCPU {
++    /* Consecutive identical UB instruction-fetch retries, not guest state. */
++    uint64_t kvm_ub_fetch_retry_key[3];
++    unsigned kvm_ub_fetch_retries;
++
+diff --git a/target/arm/cpu64.c b/target/arm/cpu64.c
+index 6748b7f573..46f0a3e60e 100644
+--- a/target/arm/cpu64.c
++++ b/target/arm/cpu64.c
+@@ -924 +924,2 @@ static void aarch64_host_initfn(Object *obj)
+-    cpu->writable_map = g_malloc(sizeof(IdRegMap));
++    /* Legacy KVM leaves the map untouched when mask discovery is unsupported. */
++    cpu->writable_map = g_malloc0(sizeof(IdRegMap));
+diff --git a/target/arm/kvm.c b/target/arm/kvm.c
+index aa6c8978c0..ca0edd6dd1 100644
+--- a/target/arm/kvm.c
++++ b/target/arm/kvm.c
+@@ -38,0 +39 @@
++#include "hw/ub/ub_kvm_mmio.h"
+@@ -40,0 +42 @@
++#include "hw/ub/ub_ubc.h"
+@@ -897,0 +900,2 @@ void kvm_arm_reset_vcpu(ARMCPU *cpu)
++    cpu->kvm_ub_fetch_retries = 0;
++
+@@ -1053,0 +1058,4 @@ int kvm_put_vcpu_events(ARMCPU *cpu)
++    /* MMIO instruction decoding synchronizes registers before rejecting an
++     * unsupported access. Preserve its injected abort when those registers
++     * are written back, or KVM silently retries the faulting instruction. */
++    events.exception.ext_dabt_pending = env->ext_dabt_raised;
+@@ -1249,0 +1258,234 @@ static bool arm_handle_smcc_kvm_vendor_hypercall(ARMCPU *cpu)
++typedef struct UbKvmMemory {
++    CPUState *cpu;
++    hwaddr fault_ipa;
++    MemTxAttrs attrs;
++    bool atomic;
++    uint64_t operand, previous;
++} UbKvmMemory;
++
++static bool kvm_arm_ub_cpu_window(const MemoryRegionSection *section,
++                                   unsigned bytes)
++{
++    if (!section->mr || int128_lt(section->size, int128_make64(bytes))) {
++        return false;
++    }
++    const char *name = memory_region_name(section->mr);
++    return !strcmp(name, "ub-sim-decoder-cpu") ||
++           !strcmp(name, "gsva-cpu-window");
++}
++
++static bool kvm_arm_ub_physical_memory(void *opaque, uint64_t pa,
++                                       uint8_t *data, unsigned bytes, bool write)
++{
++    UbKvmMemory *memory = opaque;
++    MemoryRegionSection section;
++    MemTxResult result;
++
++    if (pa != memory->fault_ipa ||
++        (pa & ~TARGET_PAGE_MASK) + bytes > TARGET_PAGE_SIZE) {
++        return false;
++    }
++    section = memory_region_find(get_system_memory(), pa, bytes);
++    if (!section.mr) {
++        return false;
++    }
++    if (!kvm_arm_ub_cpu_window(&section, bytes)) {
++        memory_region_unref(section.mr);
++        return false;
++    }
++    smp_mb();
++    if (memory->atomic) {
++#ifdef CONFIG_UB
++        result = ubc_sim_dec_atomic_add(pa, bytes, memory->operand,
++                                         &memory->previous) ?
++                 MEMTX_OK : MEMTX_ERROR;
++#else
++        result = MEMTX_ERROR;
++#endif
++    } else {
++        result = address_space_rw(&address_space_memory, pa,
++                                  memory->attrs,
++                                  data, bytes, write);
++    }
++    smp_mb();
++    memory_region_unref(section.mr);
++    return result == MEMTX_OK;
++}
++
++static bool kvm_arm_ub_memory(void *opaque, uint64_t address, uint8_t *data,
++                              unsigned bytes, bool write)
++{
++    UbKvmMemory *memory = opaque;
++    MemTxAttrs attrs;
++    hwaddr pa;
++
++    if ((address & ~TARGET_PAGE_MASK) + bytes > TARGET_PAGE_SIZE) {
++        return false;
++    }
++    pa = cpu_get_phys_page_attrs_debug(memory->cpu,
++                                      address & TARGET_PAGE_MASK, &attrs);
++    if (pa == (hwaddr)-1) {
++        return false;
++    }
++    memory->attrs = attrs;
++    return kvm_arm_ub_physical_memory(opaque, pa + (address & ~TARGET_PAGE_MASK),
++                                      data, bytes, write);
++}
++
++static bool kvm_arm_ub_physical_atomic(void *opaque, uint64_t pa,
++                                       unsigned bytes, uint64_t operand,
++                                       uint64_t *previous)
++{
++    UbKvmMemory *memory = opaque;
++    bool ok;
++    memory->atomic = true;
++    memory->operand = operand;
++    ok = kvm_arm_ub_physical_memory(opaque, pa, NULL, bytes, true);
++    *previous = memory->previous;
++    memory->atomic = false;
++    return ok;
++}
++
++static bool kvm_arm_emulate_ub_mmio(CPUState *cs, hwaddr fault_ipa)
++{
++    ARMCPU *cpu = ARM_CPU(cs);
++    CPUARMState *env = &cpu->env;
++    UbKvmMemory memory = { .cpu = cs, .fault_ipa = fault_ipa,
++                           .attrs = MEMTXATTRS_UNSPECIFIED };
++    UbKvmAccess access;
++    UbKvmAtomic atomic;
++    uint8_t instruction[4], vectors[32][16];
++    uint64_t regs[32];
++    bool handled = false;
++    unsigned i;
++#ifdef TARGET_AARCH64
++    int fast;
++#endif
++
++    qemu_mutex_lock_iothread();
++#ifdef TARGET_AARCH64
++    fast = kvm_arm_ub_fast_mmio(cs, fault_ipa, kvm_arm_ub_physical_memory,
++                               kvm_arm_ub_physical_atomic, &memory);
++    if (fast == UB_KVM_FAST_RETRY) {
++        MemoryRegionSection section = memory_region_find(get_system_memory(),
++                                                         fault_ipa, 1);
++        /* A bare NISV re-entry may repeatedly execute from the old I-TLB
++         * translation while the instruction PTE is absent. Enter the guest
++         * page-fault handler instead. No provider operation was attempted.
++         */
++        handled = kvm_arm_ub_cpu_window(&section, 1);
++        if (section.mr) {
++            memory_region_unref(section.mr);
++        }
++        if (handled) {
++            static unsigned fetch_faults;
++            kvm_cpu_synchronize_state(cs);
++            handled = is_a64(env) && !(pstate_read(env) & 0x1f) &&
++                      env->pc == cpu->kvm_ub_fetch_retry_key[0];
++            if (handled) {
++                cs->exception_index = EXCP_PREFETCH_ABORT;
++                env->exception.target_el = 1;
++                env->exception.vaddress = env->pc;
++                env->exception.syndrome = syn_insn_abort(0, 0, 0, 7);
++                arm_cpu_do_interrupt(cs);
++                g_assert(arm_current_el(env) == 1 &&
++                         env->elr_el[1] == cpu->kvm_ub_fetch_retry_key[0]);
++                if (fetch_faults++ < 16) {
++                    qemu_log("UB_KVM_FETCH_PAGE_FAULT pc=%#" PRIx64
++                             " ipa=%#" PRIx64 " attempt=%u\n",
++                             cpu->kvm_ub_fetch_retry_key[0],
++                             (uint64_t)fault_ipa, cpu->kvm_ub_fetch_retries);
++                }
++                /* Exception entry is architectural progress. Another vCPU
++                 * can discard the code page again before the resumed access;
++                 * that is a new fault, even at the same PC and data address.
++                 * Keep the bound for retries without exception delivery.
++                 */
++                cpu->kvm_ub_fetch_retries = 0;
++            }
++        }
++        goto done;
++    }
++    if (fast != UB_KVM_FAST_UNSUPPORTED) {
++        handled = fast == UB_KVM_FAST_HANDLED;
++        goto done;
++    }
++#endif
++    kvm_cpu_synchronize_state(cs);
++    if (!is_a64(env) || G_BYTE_ORDER != G_LITTLE_ENDIAN ||
++        arm_cpu_data_is_big_endian(env) || cpu_isar_feature(aa64_sve, cpu) ||
++        cpu_memory_rw_debug(cs, env->pc, instruction, sizeof(instruction),
++                            false) != 0) {
++        goto done;
++    }
++    memcpy(regs, env->xregs, sizeof(regs));
++    if (ub_kvm_decode_atomic(ldl_le_p(instruction), regs, &atomic)) {
++        static unsigned atomic_diagnostics;
++        if (atomic_diagnostics++ < 8) {
++            qemu_log("UB_KVM_ATOMIC pc=%#" PRIx64 " ipa=%#" PRIx64
++                     " address=%#" PRIx64 " bytes=%u\n",
++                     env->pc, (uint64_t)fault_ipa, atomic.address, atomic.bytes);
++        }
++        memory.atomic = true;
++        memory.operand = atomic.operand;
++        if (!kvm_arm_ub_memory(&memory, atomic.address, NULL,
++                                atomic.bytes, true)) {
++            goto done;
++        }
++        if (atomic.rt != 31) {
++            env->xregs[atomic.rt] = atomic.bytes == 4 ?
++                                   (uint32_t)memory.previous : memory.previous;
++        }
++        env->pc += 4;
++        handled = true;
++        goto done;
++    }
++    if (!ub_kvm_decode(ldl_le_p(instruction), regs, &access)) {
++        goto done;
++    }
++    for (i = 0; i < 32; i++) {
++        memcpy(vectors[i], env->vfp.zregs[i].d, 16);
++    }
++    if (!ub_kvm_execute(&access, regs, vectors, kvm_arm_ub_memory, &memory)) {
++        goto done;
++    }
++    memcpy(env->xregs, regs, sizeof(regs));
++    for (i = 0; i < 32; i++) {
++        memcpy(env->vfp.zregs[i].d, vectors[i], 16);
++    }
++    env->pc += 4;
++    handled = true;
++done:
++    if (!handled) {
++        static unsigned failures;
++        if (failures++ < 16) {
++            uint8_t failed_instruction[4] = {0};
++            uint64_t failed_regs[32];
++            UbKvmAccess failed_access = {0};
++            MemTxAttrs failed_attrs;
++            hwaddr failed_pa = (hwaddr)-1;
++            bool fetched, decoded;
++
++            kvm_cpu_synchronize_state(cs);
++            memcpy(failed_regs, env->xregs, sizeof(failed_regs));
++            fetched = cpu_memory_rw_debug(cs, env->pc, failed_instruction,
++                                           sizeof(failed_instruction), false) == 0;
++            decoded = fetched && ub_kvm_decode(ldl_le_p(failed_instruction),
++                                                failed_regs, &failed_access);
++            if (decoded) {
++                failed_pa = cpu_get_phys_page_attrs_debug(cs,
++                    failed_access.address & TARGET_PAGE_MASK, &failed_attrs);
++            }
++            qemu_log("UB_KVM_REJECT pc=%#" PRIx64 " insn=%#x"
++                     " ipa=%#" PRIx64 " va=%#" PRIx64 " page_pa=%#" PRIx64
++                     " fetched=%d decoded=%d bytes=%u count=%u pstate=%#x\n",
++                     env->pc, ldl_le_p(failed_instruction), (uint64_t)fault_ipa,
++                     failed_access.address, (uint64_t)failed_pa, fetched,
++                     decoded, failed_access.bytes, failed_access.count,
++                     pstate_read(env));
++        }
++    }
++    qemu_mutex_unlock_iothread();
++    return handled;
++}
++
+@@ -1254,0 +1497,3 @@ static int kvm_arm_handle_dabt_nisv(CPUState *cs, uint64_t esr_iss,
++    if (kvm_arm_emulate_ub_mmio(cs, fault_ipa)) {
++        return 0;
++    }
+diff --git a/target/arm/kvm64.c b/target/arm/kvm64.c
+index 2a54318391..6307e4f3f3 100644
+--- a/target/arm/kvm64.c
++++ b/target/arm/kvm64.c
+@@ -25,0 +26 @@
++#include "qemu/log.h"
+@@ -26,0 +28 @@
++#include "exec/address-spaces.h"
+@@ -1007,0 +1010,192 @@ static void kvm_inject_arm_sea(CPUState *c)
++typedef struct UbKvmFastContext {
++    CPUState *cpu;
++    UbKvmMemoryAccess memory;
++    UbKvmAtomicAccess atomic;
++    void *opaque;
++} UbKvmFastContext;
++
++static bool kvm_ub_read_gpr(void *opaque, unsigned reg, uint64_t *value)
++{
++    UbKvmFastContext *c = opaque;
++    uint64_t id = reg == 31 ? AARCH64_CORE_REG(regs.sp) :
++                             AARCH64_CORE_REG(regs.regs[reg]);
++    return kvm_get_one_reg(c->cpu, id, value) == 0;
++}
++
++static bool kvm_ub_write_gpr(void *opaque, unsigned reg, uint64_t value)
++{
++    UbKvmFastContext *c = opaque;
++    uint64_t id = reg == 31 ? AARCH64_CORE_REG(regs.sp) :
++                             AARCH64_CORE_REG(regs.regs[reg]);
++    if (c->cpu->vcpu_dirty) {
++        return false;
++    }
++    return kvm_set_one_reg(c->cpu, id, &value) == 0;
++}
++
++static bool kvm_ub_read_vector(void *opaque, unsigned reg, uint8_t value[16])
++{
++    UbKvmFastContext *c = opaque;
++    return kvm_get_one_reg(c->cpu, AARCH64_SIMD_CORE_REG(fp_regs.vregs[reg]),
++                           value) == 0;
++}
++
++static bool kvm_ub_write_vector(void *opaque, unsigned reg,
++                                const uint8_t value[16])
++{
++    UbKvmFastContext *c = opaque;
++    uint8_t source[16];
++    if (c->cpu->vcpu_dirty) {
++        return false;
++    }
++    memcpy(source, value, sizeof(source));
++    return kvm_set_one_reg(c->cpu, AARCH64_SIMD_CORE_REG(fp_regs.vregs[reg]),
++                           source) == 0;
++}
++
++static bool kvm_ub_write_pc(void *opaque, uint64_t value)
++{
++    UbKvmFastContext *c = opaque;
++    if (c->cpu->vcpu_dirty) {
++        return false;
++    }
++    return kvm_set_one_reg(c->cpu, AARCH64_CORE_REG(regs.pc), &value) == 0;
++}
++
++static bool kvm_ub_read_ram(void *opaque, uint64_t pa, uint8_t *data,
++                            unsigned bytes)
++{
++    MemoryRegionSection section = memory_region_find(get_system_memory(),
++                                                     pa, bytes);
++    bool ram = section.mr && memory_region_is_ram(section.mr) &&
++               !int128_lt(section.size, int128_make64(bytes));
++    if (section.mr) {
++        memory_region_unref(section.mr);
++    }
++    return ram && address_space_read(&address_space_memory, pa,
++                                     MEMTXATTRS_UNSPECIFIED, data, bytes) == MEMTX_OK;
++}
++
++static bool kvm_ub_memory(void *opaque, uint64_t pa, uint8_t *data,
++                          unsigned bytes, bool write)
++{
++    UbKvmFastContext *c = opaque;
++    return c->memory(c->opaque, pa, data, bytes, write);
++}
++
++static bool kvm_ub_atomic(void *opaque, uint64_t pa, unsigned bytes,
++                          uint64_t operand, uint64_t *previous)
++{
++    UbKvmFastContext *c = opaque;
++    return c->atomic(c->opaque, pa, bytes, operand, previous);
++}
++
++static void kvm_ub_fetch_failed(void *opaque, const UbKvmFastState *state,
++                               const UbKvmTranslation *trace)
++{
++    UbKvmFastContext *context = opaque;
++    static unsigned failures;
++
++    if (failures++ < 16) {
++        qemu_log("UB_KVM_FETCH_FAILURE pc=%#" PRIx64 " pstate=%#" PRIx64
++                 " ipa=%#" PRIx64 " sctlr=%#" PRIx64 " tcr=%#" PRIx64
++                 " ttbr0=%#" PRIx64 " result=%u level=%u"
++                 " pte_pa=%#" PRIx64 " pte=%#" PRIx64 " dirty=%d\n",
++                 state->pc, state->pstate, state->fault_ipa, state->sctlr,
++                 state->tcr, state->ttbr0, trace->result, trace->level,
++                 trace->slot, trace->descriptor, context->cpu->vcpu_dirty);
++    }
++}
++
++int kvm_arm_ub_fast_mmio(CPUState *cs, hwaddr fault_ipa,
++                        UbKvmMemoryAccess memory, UbKvmAtomicAccess atomic,
++                        void *opaque)
++{
++    ARMCPU *cpu = ARM_CPU(cs);
++    UbKvmFastState state = {.fault_ipa = fault_ipa};
++    UbKvmFastContext context = {cs, memory, atomic, opaque};
++    UbKvmFastOps ops = {
++        .opaque = &context,
++        .read_gpr = kvm_ub_read_gpr, .write_gpr = kvm_ub_write_gpr,
++        .read_vector = kvm_ub_read_vector, .write_vector = kvm_ub_write_vector,
++        .write_pc = kvm_ub_write_pc, .read_ram = kvm_ub_read_ram,
++        .memory = kvm_ub_memory, .atomic = kvm_ub_atomic,
++        .fetch_failed = kvm_ub_fetch_failed,
++    };
++    enum UbKvmFastResult result;
++
++    /* Leave dirty userspace state and pending exception injection to the
++     * complete synchronization path. No cached register/translation state is
++     * used here: another guest thread can change its page tables at any time.
++     */
++    if (cs->vcpu_dirty || cpu->env.ext_dabt_raised ||
++        G_BYTE_ORDER != G_LITTLE_ENDIAN || cpu_isar_feature(aa64_sve, cpu) ||
++        kvm_get_one_reg(cs, AARCH64_CORE_REG(regs.pstate), &state.pstate) ||
++        (state.pstate & 0x1f) ||
++        kvm_get_one_reg(cs, AARCH64_CORE_REG(regs.pc), &state.pc) ||
++        kvm_get_one_reg(cs, ARM64_SYS_REG(3, 0, 1, 0, 0), &state.sctlr) ||
++        kvm_get_one_reg(cs, ARM64_SYS_REG(3, 0, 2, 0, 2), &state.tcr) ||
++        kvm_get_one_reg(cs, ARM64_SYS_REG(3, 0, 2, 0, 0), &state.ttbr0)) {
++        cpu->kvm_ub_fetch_retries = 0;
++        return UB_KVM_FAST_UNSUPPORTED;
++    }
++    result = ub_kvm_fast_execute(&state, &ops);
++    result = ub_kvm_fast_limit_retry(&state, result,
++                                     cpu->kvm_ub_fetch_retry_key,
++                                     &cpu->kvm_ub_fetch_retries);
++    if (result == UB_KVM_FAST_RETRY) {
++        static unsigned retries;
++        if (retries++ < 16) {
++            qemu_log("UB_KVM_FETCH_RETRY pc=%#" PRIx64 " ipa=%#" PRIx64
++                     " attempt=%u\n", state.pc, (uint64_t)fault_ipa,
++                     cpu->kvm_ub_fetch_retries);
++        }
++    }
++    if (result == UB_KVM_FAST_FAULT) {
++        static unsigned failures;
++        if (failures++ < 16) {
++            uint64_t regs[32] = {0}, instruction_pa = 0, pa = 0;
++            uint8_t instruction[4] = {0};
++            UbKvmAccess access = {0};
++            unsigned i;
++            bool fetched, decoded, translated;
++
++            fetched = ub_kvm_fast_translate(&state, &ops, state.pc,
++                                            &instruction_pa) &&
++                      kvm_ub_read_ram(&context, instruction_pa, instruction, 4);
++            for (i = 0; i < 32; i++) {
++                kvm_ub_read_gpr(&context, i, &regs[i]);
++            }
++            decoded = fetched && ub_kvm_decode(ldl_le_p(instruction), regs,
++                                                &access);
++            translated = decoded && ub_kvm_fast_translate(&state, &ops,
++                                                           access.address, &pa);
++            qemu_log("UB_KVM_FAST_FAILURE pc=%#" PRIx64 " insn=%#x"
++                     " ipa=%#" PRIx64 " va=%#" PRIx64 " pa=%#" PRIx64
++                     " fetched=%d decoded=%d translated=%d bytes=%u count=%u"
++                     " ttbr0=%#" PRIx64 " tcr=%#" PRIx64 "\n",
++                     state.pc, ldl_le_p(instruction), (uint64_t)fault_ipa,
++                     access.address, pa, fetched, decoded, translated,
++                     access.bytes, access.count, state.ttbr0, state.tcr);
++        }
++    }
++    if (result == UB_KVM_FAST_HANDLED) {
++        static unsigned logged;
++        if (logged < 8) {
++            logged++;
++            qemu_log("UB_KVM_FAST pc=%#" PRIx64 " ipa=%#" PRIx64
++                     " tcr=%#" PRIx64 "\n",
++                     state.pc, (uint64_t)fault_ipa, state.tcr);
++        }
++    }
++    if (result == UB_KVM_FAST_REGISTER_ERROR) {
++        /* The memory operation may already have completed, including a
++         * remote atomic. Replaying it after a register-ioctl failure is unsafe.
++         */
++        error_report("UB KVM register write failed after MMIO at pc=%#" PRIx64,
++                      state.pc);
++        exit(EXIT_FAILURE);
++    }
++    return result;
++}
++
+diff --git a/target/arm/kvm_arm.h b/target/arm/kvm_arm.h
+index e6f792b8c4..aefda75796 100644
+--- a/target/arm/kvm_arm.h
++++ b/target/arm/kvm_arm.h
+@@ -16,0 +17,6 @@
++#include "hw/ub/ub_kvm_fast.h"
++
++/* Called with BQL held. A failed memory operation must never be replayed. */
++int kvm_arm_ub_fast_mmio(CPUState *cs, hwaddr fault_ipa,
++                        UbKvmMemoryAccess memory, UbKvmAtomicAccess atomic,
++                        void *opaque);
+diff --git a/tests/unit/test-ub-kvm-mmio.c b/tests/unit/test-ub-kvm-mmio.c
+new file mode 100644
+index 0000000000..a8b7b1f437
+--- /dev/null
++++ b/tests/unit/test-ub-kvm-mmio.c
+@@ -0,0 +1,587 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#include "hw/ub/ub_kvm_mmio.h"
++#include "hw/ub/ub_kvm_fast.h"
++#include "hw/ub/ub_atomic.h"
++#include "hw/ub/ub_ummu_iotlb_key.h"
++#include <assert.h>
++#include <stdio.h>
++
++typedef struct TestMemory {
++    uint8_t bytes[64];
++    unsigned calls;
++    bool fail;
++} TestMemory;
++
++static bool memory_access(void *opaque, uint64_t addr, uint8_t *data,
++                          unsigned size, bool write)
++{
++    TestMemory *m = opaque;
++    m->calls++;
++    if (m->fail || addr < 4096 || addr - 4096 > sizeof(m->bytes) ||
++        size > sizeof(m->bytes) - (addr - 4096)) {
++        return false;
++    }
++    if (write) {
++        memcpy(m->bytes + addr - 4096, data, size);
++    } else {
++        memcpy(data, m->bytes + addr - 4096, size);
++    }
++    return true;
++}
++
++static void check_single(void)
++{
++    uint64_t regs[32] = {0};
++    uint8_t vectors[32][16] = {{0}};
++    TestMemory m = {0};
++    UbKvmAccess a;
++    regs[2] = 4096;
++    m.bytes[0] = 0x81;
++    /* ldrb w3, [x2], #1: the actual provider checksum fault. */
++    assert(ub_kvm_decode(0x38401443, regs, &a));
++    assert(a.address == 4096 && a.writeback == 4097 && a.bytes == 1);
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(regs[3] == 0x81 && regs[2] == 4097 && m.calls == 1);
++
++    /* ldrsb x4, [x2], #-1 */
++    regs[2] = 4096;
++    assert(ub_kvm_decode(0x389ff444, regs, &a));
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(regs[4] == UINT64_C(0xffffffffffffff81) && regs[2] == 4095);
++
++    /* str x3, [x2] / ldr x4, [x2] */
++    regs[2] = 4096;
++    regs[3] = UINT64_C(0x8877665544332211);
++    assert(ub_kvm_decode(0xf9000043, regs, &a));
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(m.bytes[0] == 0x11 && m.bytes[7] == 0x88);
++    assert(ub_kvm_decode(0xf9400044, regs, &a));
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(regs[4] == regs[3]);
++
++    /* ldrsb w4, [x2] */
++    m.bytes[0] = 0x81;
++    assert(ub_kvm_decode(0x39c00044, regs, &a));
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(regs[4] == UINT64_C(0xffffff81));
++
++    /* str xzr, [x2] does not read SP. */
++    regs[31] = 0x10000;
++    assert(ub_kvm_decode(0xf900005f, regs, &a));
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(m.bytes[0] == 0 && m.bytes[7] == 0 && regs[31] == 0x10000);
++}
++
++static void check_vectors_and_pairs(void)
++{
++    uint64_t regs[32] = {0};
++    uint8_t vectors[32][16] = {{0}};
++    TestMemory m = {0};
++    UbKvmAccess a;
++    unsigned i;
++    regs[2] = 4096;
++    for (i = 0; i < 16; i++) {
++        vectors[0][i] = i + 1;
++        vectors[1][i] = i + 17;
++    }
++    /* str q0, [x2] / ldr q2, [x2] */
++    assert(ub_kvm_decode(0x3d800040, regs, &a));
++    assert(a.vector && a.bytes == 16 && !a.load);
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(ub_kvm_decode(0x3dc00042, regs, &a));
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(memcmp(vectors[0], vectors[2], 16) == 0);
++
++    /* stp q0, q1, [x2, #32]! */
++    assert(ub_kvm_decode(0xad810440, regs, &a));
++    assert(a.count == 2 && a.bytes == 16 && a.address == 4128);
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(regs[2] == 4128 && memcmp(m.bytes + 32, vectors[0], 16) == 0);
++    assert(memcmp(m.bytes + 48, vectors[1], 16) == 0);
++
++    /* ldp x3, x4, [x2], #16 */
++    regs[2] = 4096;
++    assert(ub_kvm_decode(0xa8c11043, regs, &a));
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(regs[2] == 4112 && regs[3] == UINT64_C(0x0807060504030201));
++    assert(regs[4] == UINT64_C(0x100f0e0d0c0b0a09));
++
++    /* ldr s2, [x2] zeros the remainder of the vector. */
++    regs[2] = 4096;
++    assert(ub_kvm_decode(0xbd400042, regs, &a));
++    assert(ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(vectors[2][0] == 1 && vectors[2][3] == 4);
++    for (i = 4; i < 16; i++) {
++        assert(vectors[2][i] == 0);
++    }
++}
++
++static void check_rejection(void)
++{
++    uint64_t regs[32] = {0}, saved[32];
++    uint8_t vectors[32][16] = {{0}};
++    TestMemory m = {0};
++    UbKvmAccess a;
++    const uint32_t invalid[] = {
++        0, 0xd503201f, 0xf8bfc043, 0xf8400843, 0x38401442,
++        0xa8c10c43, 0x7dc00040, 0x99c00040, 0xa8200440,
++        0xb8e30044, 0xc85f7c43,
++    };
++    unsigned i;
++    regs[2] = 4096;
++    for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
++        assert(!ub_kvm_decode(invalid[i], regs, &a));
++    }
++    regs[2] = 4097;
++    assert(!ub_kvm_decode(0xf9400043, regs, &a));
++    regs[2] = UINT64_MAX;
++    assert(!ub_kvm_decode(0x38401443, regs, &a));
++    regs[2] = 4096;
++    regs[3] = 999;
++    m.fail = true;
++    memcpy(saved, regs, sizeof(regs));
++    assert(ub_kvm_decode(0x38401443, regs, &a));
++    assert(!ub_kvm_execute(&a, regs, vectors, memory_access, &m));
++    assert(memcmp(saved, regs, sizeof(regs)) == 0 && m.calls == 1);
++}
++
++static void check_register_offsets(void)
++{
++    uint64_t regs[32] = {0};
++    uint8_t vectors[32][16] = {{0}};
++    TestMemory memory = {0};
++    UbKvmAccess access;
++    regs[19] = 4096;
++    regs[1] = 3;
++    memory.bytes[12] = 0x81;
++    /* ldr s31, [x19, x1, lsl #2]: generated PTO remote TLOAD. */
++    assert(ub_kvm_decode(0xbc617a7f, regs, &access));
++    assert(access.address == 4108 && access.bytes == 4 && access.vector);
++    assert(!access.update && access.load);
++    assert(ub_kvm_execute(&access, regs, vectors, memory_access, &memory));
++    assert(vectors[31][0] == 0x81 && vectors[31][4] == 0 && regs[19] == 4096);
++    /* str s31, [x19, x1, lsl #2]. */
++    regs[1] = 4;
++    assert(ub_kvm_decode(0xbc217a7f, regs, &access));
++    assert(ub_kvm_execute(&access, regs, vectors, memory_access, &memory));
++    assert(memory.bytes[16] == 0x81);
++    /* ldr x0, [x19, w1, sxtw #3]. */
++    regs[19] = 4128;
++    regs[1] = UINT64_C(0xffffffff);
++    assert(ub_kvm_decode(0xf861da60, regs, &access));
++    assert(access.address == 4120 && access.bytes == 8);
++    /* UXTW ignores the high half; XZR is not SP. */
++    regs[1] = UINT64_C(0x100000001);
++    assert(ub_kvm_decode(0xf8615a60, regs, &access));
++    assert(access.address == 4136);
++    regs[31] = 256;
++    assert(ub_kvm_decode(0xf87f7a60, regs, &access));
++    assert(access.address == 4128);
++    /* ldr q0, [x19, x1, lsl #4]. */
++    regs[1] = 1;
++    assert(ub_kvm_decode(0x3ce17a60, regs, &access));
++    assert(access.address == 4144 && access.bytes == 16);
++    assert(!ub_kvm_decode(0xf8611a60, regs, &access)); /* UXTB is reserved. */
++}
++
++static void check_atomics(void)
++{
++    uint64_t regs[32] = {0};
++    UbKvmAtomic a;
++    UbKvmAccess ordinary;
++    UbAtomicReceipt receipts[UB_ATOMIC_PEERS] = {0}, *receipt;
++    UbAtomicRequest req = {
++        .magic = UB_ATOMIC_REQUEST_MAGIC, .version = 1,
++        .incarnation = 77, .sequence = 1, .address = 4096,
++        .export_generation = 2, .export_id = 9, .operand = 1,
++        .token = 3, .bytes = 4,
++    };
++    UbAtomicRequest saved;
++    UbAtomicResponse response = {
++        .magic = UB_ATOMIC_RESPONSE_MAGIC, .version = 1,
++        .incarnation = 77, .sequence = 1, .previous = 123,
++    };
++    unsigned i;
++    regs[2] = 4096;
++    regs[3] = 27;
++    /* ldaddal w3, w4, [x2]; stadd x3, [x2]. */
++    assert(ub_kvm_decode_atomic(0xb8e30044, regs, &a));
++    assert(a.address == 4096 && a.operand == 27 && a.rt == 4 && a.bytes == 4);
++    assert(ub_kvm_decode_atomic(0xf823005f, regs, &a));
++    assert(a.rt == 31 && a.bytes == 8);
++    assert(!ub_kvm_decode_atomic(0xb8e38044, regs, &a)); /* swpal */
++    assert(!ub_kvm_decode_atomic(0xc85f7c43, regs, &a)); /* ldxr */
++    assert(!ub_kvm_decode_atomic(0x38e30044, regs, &a)); /* byte atomic */
++    regs[2]++;
++    assert(!ub_kvm_decode_atomic(0xb8e30044, regs, &a));
++    regs[2]--;
++    assert(ub_kvm_decode(0x88dffc43, regs, &ordinary)); /* ldar w3,[x2] */
++    assert(ordinary.load && ordinary.bytes == 4);
++    assert(ub_kvm_decode(0xc89ffc43, regs, &ordinary)); /* stlr x3,[x2] */
++    assert(!ordinary.load && ordinary.bytes == 8);
++
++    assert(ub_atomic_admit(receipts, 7, &req, &receipt) == UB_ATOMIC_NEW);
++    *receipt = (UbAtomicReceipt) { .peer = 7, .request = req,
++                                  .response = response };
++    /* Completion loss followed by an identical packet returns the receipt. */
++    assert(ub_atomic_admit(receipts, 7, &req, &receipt) == UB_ATOMIC_REPLAY);
++    assert(receipt->response.previous == 123);
++    saved = req;
++    req.operand++;
++    assert(ub_atomic_admit(receipts, 7, &req, &receipt) == UB_ATOMIC_REJECT);
++    req = saved;
++    req.incarnation++;
++    assert(ub_atomic_admit(receipts, 7, &req, &receipt) == UB_ATOMIC_REJECT);
++    req = saved;
++    req.sequence++;
++    assert(ub_atomic_admit(receipts, 7, &req, &receipt) == UB_ATOMIC_NEW);
++    receipt->request = req;
++    assert(ub_atomic_admit(receipts, 7, &saved, &receipt) == UB_ATOMIC_REJECT);
++    assert(ub_atomic_completion_matches(&response, &saved));
++    assert(!ub_atomic_completion_matches(&response, &req));
++    req.address++;
++    assert(!ub_atomic_valid(&req));
++    req = saved;
++    req.token = 0;
++    assert(!ub_atomic_valid(&req));
++    /* Capacity exhaustion never evicts an old peer's replay protection. */
++    for (i = 0; i < UB_ATOMIC_PEERS; i++) {
++        receipts[i].peer = i + 1;
++        receipts[i].request = saved;
++    }
++    assert(ub_atomic_admit(receipts, 99, &saved, &receipt) == UB_ATOMIC_REJECT);
++}
++
++static void check_translation_identity(void)
++{
++    /* Different exports routinely reuse the same IOVA in distinct TIDs. */
++    UMMUIOTLBKey a = { .iova = UINT64_C(0xffffffe00000),
++                      .table_base = 0x900000, .tid = 96, .tecte_tag = 4,
++                      .tg = 0, .level = 2 };
++    UMMUIOTLBKey b = a;
++    assert(ummu_translation_key_equal(&a, &b));
++    assert(ummu_translation_key_hash(&a) == ummu_translation_key_hash(&b));
++    b.tid = 98;
++    assert(!ummu_translation_key_equal(&a, &b));
++    b = a;
++    b.table_base += 4096;
++    assert(!ummu_translation_key_equal(&a, &b));
++}
++
++typedef struct FastMachine {
++    uint8_t ram[65536], vectors[32][16];
++    uint64_t regs[32], pc;
++    unsigned gpr_reads, vector_reads, register_writes;
++    unsigned fetch_failures;
++    UbKvmTranslation fetch_failure;
++    bool fail_read, fail_write, instruction_unreadable;
++    TestMemory memory;
++} FastMachine;
++
++static bool fast_read_gpr(void *p, unsigned reg, uint64_t *value)
++{
++    FastMachine *m = p;
++    m->gpr_reads++;
++    *value = m->regs[reg];
++    return !m->fail_read;
++}
++
++static bool fast_write_gpr(void *p, unsigned reg, uint64_t value)
++{
++    FastMachine *m = p;
++    m->register_writes++;
++    if (m->fail_write) {
++        return false;
++    }
++    m->regs[reg] = value;
++    return true;
++}
++
++static bool fast_read_vector(void *p, unsigned reg, uint8_t value[16])
++{
++    FastMachine *m = p;
++    m->vector_reads++;
++    memcpy(value, m->vectors[reg], 16);
++    return !m->fail_read;
++}
++
++static bool fast_write_vector(void *p, unsigned reg, const uint8_t value[16])
++{
++    FastMachine *m = p;
++    if (m->fail_write) {
++        return false;
++    }
++    memcpy(m->vectors[reg], value, 16);
++    return true;
++}
++
++static bool fast_write_pc(void *p, uint64_t value)
++{
++    FastMachine *m = p;
++    m->pc = value;
++    return !m->fail_write;
++}
++
++static bool fast_read_ram(void *p, uint64_t address, uint8_t *data, unsigned size)
++{
++    FastMachine *m = p;
++    if ((m->instruction_unreadable && address == 0x8000) ||
++        address > sizeof(m->ram) || size > sizeof(m->ram) - address) {
++        return false;
++    }
++    memcpy(data, m->ram + address, size);
++    return true;
++}
++
++static void fast_fetch_failed(void *opaque, const UbKvmFastState *state,
++                              const UbKvmTranslation *trace)
++{
++    FastMachine *m = opaque;
++    assert(state->pc == 0x400000);
++    m->fetch_failures++;
++    m->fetch_failure = *trace;
++}
++
++static bool fast_memory(void *p, uint64_t address, uint8_t *data,
++                         unsigned size, bool write)
++{
++    FastMachine *m = p;
++    return memory_access(&m->memory, address - 0x90000000 + 4096,
++                         data, size, write);
++}
++
++static bool fast_atomic(void *p, uint64_t address, unsigned size,
++                         uint64_t operand, uint64_t *previous)
++{
++    FastMachine *m = p;
++    uint64_t value = 0;
++    unsigned i;
++    assert(address == 0x90000000 && (size == 4 || size == 8));
++    m->memory.calls++;
++    for (i = 0; i < size; i++) {
++        value |= (uint64_t)m->memory.bytes[i] << (i * 8);
++    }
++    *previous = value;
++    value += operand;
++    for (i = 0; i < size; i++) {
++        m->memory.bytes[i] = value >> (i * 8);
++    }
++    /* An uncertain completion must not cause a second atomic execution. */
++    return !m->memory.fail;
++}
++
++static void fast_put(FastMachine *m, unsigned address, uint64_t value)
++{
++    unsigned i;
++    for (i = 0; i < 8; i++) {
++        m->ram[address + i] = value >> (i * 8);
++    }
++}
++
++static void check_fast_context(void)
++{
++    FastMachine m = {0};
++    UbKvmFastState s = {.pc = 0x400000, .sctlr = 1,
++                       .tcr = 16, .ttbr0 = 0x1000, .fault_ipa = 0x90000000};
++    UbKvmFastOps ops = {.opaque = &m, .read_gpr = fast_read_gpr,
++                       .write_gpr = fast_write_gpr,
++                       .read_vector = fast_read_vector,
++                       .write_vector = fast_write_vector,
++                       .write_pc = fast_write_pc, .read_ram = fast_read_ram,
++                       .memory = fast_memory, .atomic = fast_atomic,
++                       .fetch_failed = fast_fetch_failed};
++    uint64_t pa;
++
++    fast_put(&m, 0x1000, 0x2003);
++    fast_put(&m, 0x2000, 0x3003);
++    fast_put(&m, 0x3010, 0x4003);
++    fast_put(&m, 0x3020, 0x5003);
++    fast_put(&m, 0x4000, 0x8003);
++    fast_put(&m, 0x5000, 0x90000003);
++    assert(ub_kvm_fast_translate(&s, &ops, s.pc, &pa) && pa == 0x8000);
++    assert(ub_kvm_fast_translate(&s, &ops, 0x800008, &pa) && pa == 0x90000008);
++    assert(!ub_kvm_fast_translate(&s, &ops, 0x810000, &pa));
++    assert(!ub_kvm_fast_translate(&s, &ops, UINT64_C(0xab00000000800000), &pa));
++    s.tcr |= UINT64_C(1) << 37;
++    assert(ub_kvm_fast_translate(&s, &ops, UINT64_C(0xab00000000800000), &pa));
++    assert(pa == 0x90000000);
++    s.tcr = 16;
++    /* Block descriptors and malformed physical addresses. */
++    fast_put(&m, 0x3020, 0x90000001);
++    assert(ub_kvm_fast_translate(&s, &ops, 0x800008, &pa) && pa == 0x90000008);
++    fast_put(&m, 0x3020, 0x90001001);
++    assert(!ub_kvm_fast_translate(&s, &ops, 0x800008, &pa));
++    fast_put(&m, 0x3020, 0x5003);
++    fast_put(&m, 0x5000, UINT64_C(0x190000003));
++    assert(!ub_kvm_fast_translate(&s, &ops, 0x800008, &pa));
++    fast_put(&m, 0x5000, 0x90000003);
++    s.pstate = 5;
++    assert(!ub_kvm_fast_supported(&s));
++    s.pstate = 0;
++    s.tcr = 16 | (UINT64_C(1) << 14);
++    assert(!ub_kvm_fast_supported(&s));
++    s.tcr = 16;
++
++    /* Capture the failed walk before fallback can observe a changed PTE. */
++    fast_put(&m, 0x4000, 0);
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_RETRY);
++    assert(m.fetch_failures == 1);
++    assert(m.fetch_failure.result == UB_KVM_TRANSLATION_INVALID);
++    assert(m.fetch_failure.level == 3 && m.fetch_failure.slot == 0x4000);
++    assert(m.fetch_failure.descriptor == 0);
++    fast_put(&m, 0x4000, 0x8001);
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_UNSUPPORTED);
++    assert(m.fetch_failure.result == UB_KVM_TRANSLATION_MALFORMED);
++    fast_put(&m, 0x4000, 0x8003);
++    m.instruction_unreadable = true;
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_UNSUPPORTED);
++    assert(m.fetch_failure.result == UB_KVM_TRANSLATION_RAM_ERROR);
++    m.instruction_unreadable = false;
++    assert(m.memory.calls == 0 && m.register_writes == 0 && m.pc == 0);
++    assert(m.gpr_reads == 0 && m.vector_reads == 0);
++    /* Unsupported instructions remain rejected without a fetch failure. */
++    fast_put(&m, 0x8000, 0xb8e18043); /* swpal w1, w3, [x2] */
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_UNSUPPORTED);
++    assert(m.fetch_failures == 3 && m.memory.calls == 0 && m.pc == 0);
++    /* Swap-like invalid descriptors and absent tables are not this race. */
++    fast_put(&m, 0x4000, 0x8002);
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_UNSUPPORTED);
++    fast_put(&m, 0x4000, 0x8003);
++    fast_put(&m, 0x3010, 0);
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_UNSUPPORTED);
++    fast_put(&m, 0x3010, 0x4003);
++    assert(m.memory.calls == 0 && m.register_writes == 0 && m.pc == 0);
++    m.gpr_reads = 0;
++
++    m.regs[2] = 0x800000;
++    m.regs[3] = UINT64_C(0x8877665544332211);
++    m.regs[19] = 73;
++    fast_put(&m, 0x8000, 0xf9000043); /* str x3, [x2] */
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_HANDLED);
++    assert(m.gpr_reads == 2 && m.vector_reads == 0 && m.register_writes == 0);
++    assert(m.pc == s.pc + 4 && m.regs[19] == 73 && m.memory.calls == 1);
++    assert(m.memory.bytes[0] == 0x11 && m.memory.bytes[7] == 0x88);
++
++    fast_put(&m, 0x8000, 0x38401443); /* ldrb w3, [x2], #1 */
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_HANDLED);
++    assert(m.regs[3] == 0x11 && m.regs[2] == 0x800001);
++    m.regs[2] = 0x800000;
++    memset(m.vectors[0], 0x73, 16);
++    fast_put(&m, 0x8000, 0x3d800040); /* str q0, [x2] */
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_HANDLED);
++    assert(!memcmp(m.memory.bytes, m.vectors[0], 16));
++    fast_put(&m, 0x8000, 0x3dc00042); /* ldr q2, [x2] */
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_HANDLED);
++    assert(!memcmp(m.vectors[0], m.vectors[2], 16));
++
++    memset(m.vectors[1], 0x74, 16);
++    s.fault_ipa += 32;
++    fast_put(&m, 0x8000, 0xad810440); /* stp q0, q1, [x2, #32]! */
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_HANDLED);
++    assert(m.regs[2] == 0x800020);
++    assert(!memcmp(m.memory.bytes + 32, m.vectors[0], 16));
++    assert(!memcmp(m.memory.bytes + 48, m.vectors[1], 16));
++    s.fault_ipa -= 32;
++    m.regs[2] = 0x800000;
++    m.regs[3] = 0x7ffff0;
++    m.regs[10] = UINT64_C(0x8877665544332211);
++    m.regs[11] = UINT64_C(0xffeeddccbbaa9988);
++    s.fault_ipa += 0x20;
++    fast_put(&m, 0x8000, 0xa9032c6a); /* memcpy: stp x10, x11, [x3, #48] */
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_HANDLED);
++    assert(m.memory.bytes[0x20] == 0x11 && m.memory.bytes[0x2f] == 0xff);
++    assert(m.regs[3] == 0x7ffff0);
++    s.fault_ipa -= 0x20;
++    m.regs[19] = 0x800000;
++    m.regs[1] = 4;
++    s.fault_ipa += 16;
++    fast_put(&m, 0x8000, 0xbc617a7f); /* ldr s31, [x19, x1, lsl #2] */
++    m.memory.bytes[16] = 0x81;
++    memset(m.vectors[31], 0xff, 16);
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_HANDLED);
++    assert(m.vectors[31][0] == 0x81 && m.vectors[31][4] == 0);
++    s.fault_ipa -= 16;
++    fast_put(&m, 0x8000, 0x3dc00042);
++
++    m.memory.calls = 0;
++    s.fault_ipa++;
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_FAULT);
++    assert(m.memory.calls == 0);
++    s.fault_ipa--;
++    m.fail_read = true;
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_UNSUPPORTED);
++    assert(m.memory.calls == 0);
++    m.fail_read = false;
++    memset(m.memory.bytes, 0, sizeof(m.memory.bytes));
++    m.memory.bytes[0] = 42;
++    m.regs[1] = 5;
++    fast_put(&m, 0x8000, 0xb8e10043); /* ldaddal w1, w3, [x2] */
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_HANDLED);
++    assert(m.memory.calls == 1 && m.memory.bytes[0] == 47 && m.regs[3] == 42);
++    m.fail_write = true;
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_REGISTER_ERROR);
++    assert(m.memory.calls == 2 && m.memory.bytes[0] == 52);
++    m.fail_write = false;
++    m.memory.fail = true;
++    assert(ub_kvm_fast_execute(&s, &ops) == UB_KVM_FAST_FAULT);
++    assert(m.memory.calls == 3 && m.memory.bytes[0] == 57);
++}
++
++static void check_fetch_retry_budget(void)
++{
++    UbKvmFastState state = {.pc = 0x400000, .fault_ipa = 0x90000000,
++                           .ttbr0 = 0x1000};
++    uint64_t key[3] = {0};
++    unsigned attempts = 0, i;
++    const enum UbKvmFastResult terminal[] = {
++        UB_KVM_FAST_HANDLED, UB_KVM_FAST_UNSUPPORTED, UB_KVM_FAST_FAULT,
++        UB_KVM_FAST_REGISTER_ERROR,
++    };
++
++    for (i = 0; i < UB_KVM_FETCH_RETRY_LIMIT; i++) {
++        assert(ub_kvm_fast_limit_retry(&state, UB_KVM_FAST_RETRY, key,
++                                       &attempts) == UB_KVM_FAST_RETRY);
++        assert(attempts == i + 1);
++    }
++    assert(ub_kvm_fast_limit_retry(&state, UB_KVM_FAST_RETRY, key,
++                                   &attempts) == UB_KVM_FAST_FAULT);
++    assert(attempts == UB_KVM_FETCH_RETRY_LIMIT);
++    state.fault_ipa += 16;
++    assert(ub_kvm_fast_limit_retry(&state, UB_KVM_FAST_RETRY, key,
++                                   &attempts) == UB_KVM_FAST_RETRY);
++    assert(attempts == 1);
++    state.pc += 4;
++    assert(ub_kvm_fast_limit_retry(&state, UB_KVM_FAST_RETRY, key,
++                                   &attempts) == UB_KVM_FAST_RETRY);
++    assert(attempts == 1);
++    state.ttbr0 += 4096;
++    assert(ub_kvm_fast_limit_retry(&state, UB_KVM_FAST_RETRY, key,
++                                   &attempts) == UB_KVM_FAST_RETRY);
++    assert(attempts == 1);
++    for (i = 0; i < sizeof(terminal) / sizeof(terminal[0]); i++) {
++        assert(ub_kvm_fast_limit_retry(&state, terminal[i], key,
++                                       &attempts) == terminal[i]);
++        assert(attempts == 0);
++        assert(ub_kvm_fast_limit_retry(&state, UB_KVM_FAST_RETRY, key,
++                                       &attempts) == UB_KVM_FAST_RETRY);
++        assert(attempts == 1);
++    }
++}
++
++int main(int argc, char **argv)
++{
++    if (argc != 2 || strcmp(argv[1], "--self-test")) {
++        fprintf(stderr, "usage: %s --self-test\n", argv[0]);
++        return 2;
++    }
++    check_single();
++    check_vectors_and_pairs();
++    check_register_offsets();
++    check_rejection();
++    check_atomics();
++    check_translation_identity();
++    check_fast_context();
++    check_fetch_retry_budget();
++    puts("UB KVM MMIO and atomic protocol checks passed");
++    return 0;
++}

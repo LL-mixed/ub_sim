@@ -28,6 +28,15 @@ mount_fs proc /proc
 mount_fs sysfs /sys
 mount_fs devtmpfs /dev
 
+# Load shared-filesystem dependencies before switching to the disk root.
+# The root overlay also keeps these modules available to the guest.
+for mod in netfs fscache 9pnet 9pnet_virtio 9p; do
+    ko="/lib/modules/${mod}.ko"
+    if [ -f "$ko" ]; then
+        /bin/busybox insmod "$ko" || die "cannot load shared-filesystem module ${mod}"
+    fi
+done
+
 # Need /dev/pts for some tools, /tmp for logs
 /bin/busybox mkdir -p /dev/pts /tmp
 /bin/busybox mount -t devpts devpts /dev/pts >/dev/null 2>&1 || true

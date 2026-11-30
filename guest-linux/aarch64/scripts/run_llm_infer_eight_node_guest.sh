@@ -1093,6 +1093,9 @@ export SIM_W5_PTO_UB_GM_PROBE="$SIM_W5_PTO_UB_GM_PROBE"
 export SIM_W5_QWEN3_PTO="$SIM_W5_QWEN3_PTO"
 export SIM_W5_MANAGED_SERVING="$SIM_W5_MANAGED_SERVING"
 export SIM_W5_MODEL_IO="$SIM_W5_MODEL_IO"
+export SIM_W5_PYPTO_WORKER="${SIM_W5_PYPTO_WORKER:+/work/pypto-worker}"
+export SIM_W5_PYPTO_CONFIG="${SIM_W5_PYPTO_WORKER:+/work/w5-worker.json}"
+export SIM_W5_PYPTO_RESTART_AFTER_PREFILL="${SIM_W5_PYPTO_RESTART_AFTER_PREFILL:-0}"
 export SIM_W6_TEST_DEEPSEEK_HISTORY_DIR="${SIM_W6_TEST_DEEPSEEK_HISTORY_DIR:+/opt/ub_sim/deepseek_history}"
 export SIM_W5_MANAGED_CONNECT="$SIM_W5_MANAGED_CONNECT"
 export SIM_W5_MANAGED_ARTIFACT_FINGERPRINT="$SIM_W5_MANAGED_ARTIFACT_FINGERPRINT"
@@ -1459,19 +1462,34 @@ run_llm_infer_once() {
   export OBMM_POOL_IMPORT_PA_BIAS_MB
   export SIM_MEM_SERVICE_IMPORT_PA_BIAS_MB
   log "start step=0 \$LINQU_UB_ROLE local_ip=\$LINQU_UB_LOCAL_IP request_id=\${SIM_W5_SERVING_REQUEST_ID:-none} run_id=\${SIM_W5_RUN_ID:-none} request_index=\$request_index decode_step_base=\$request_step_base import_pa_bias_mb=\$import_pa_bias_mb"
+  if [ -n "\$SIM_W5_PYPTO_WORKER" ]; then
+    mkdir -p /work || return 1
+    if [ ! -x "\$SIM_W5_PYPTO_WORKER" ]; then
+      if ! mount -t 9p -o trans=virtio,version=9p2000.L,msize=512000,cache=mmap ubwork /work; then
+        log "FAIL: cannot mount the PyPTO worker workspace"
+        return 1
+      fi
+    fi
+  fi
   if [ "\$SIM_W5_PTO_UB_GM_DISABLE_EXPERIMENTAL_GSVA" = "1" ]; then
     rm -f /dev/ub_ssd0
     log "stage w5_pto_ub_gm_optional_backend backend=ub_ssd_gsva enabled=0 primary_backing=obmm_shmem status=ok"
   fi
   set +e
-  /bin/linqu_llm_infer
+  local rank_app=linqu_llm_infer
+  if [ -n "\$SIM_W5_PYPTO_WORKER" ]; then
+    rank_app=pypto-serving
+    "\$SIM_W5_PYPTO_WORKER" w5-rank --library /opt/ub_sim/libw5_pypto_rank.so
+  else
+    /bin/linqu_llm_infer
+  fi
   rc=\$?
   set -e
   if [ "\$rc" = "0" ]; then
-    log "linqu_llm_infer completed \$LINQU_UB_ROLE request_id=\${SIM_W5_SERVING_REQUEST_ID:-none}"
+    log "\$rank_app completed \$LINQU_UB_ROLE request_id=\${SIM_W5_SERVING_REQUEST_ID:-none}"
     return 0
   fi
-  log "FAIL: linqu_llm_infer failed \$LINQU_UB_ROLE request_id=\${SIM_W5_SERVING_REQUEST_ID:-none} rc=\$rc"
+  log "FAIL: \$rank_app failed \$LINQU_UB_ROLE request_id=\${SIM_W5_SERVING_REQUEST_ID:-none} rc=\$rc"
   return "\$rc"
 }
 
@@ -2295,6 +2313,15 @@ build_w4_openEuler_initramfs() {
     cd "$RUN_INITRAMFS_DIR"
     gzip -dc "$base_initramfs" | cpio -id --quiet
   )
+  if [[ -n "${SIM_W5_PYPTO_WORKER:-}" ]]; then
+    if [[ "$SIM_W5_MANAGED_SERVING" != 1 || "$SIM_W5_MODEL_IO" != bulk ||
+          "$SIM_UAPI_W5_PROFILE" != qwen3_14b_decode ||
+          "${SIM_W5_PYPTO_WORKER}" != "${SIM_GUEST_WORKSPACE:-}/pypto-worker" ||
+          ! -x "$SIM_W5_PYPTO_WORKER" || ! -s "${SIM_GUEST_WORKSPACE:-}/w5-worker.json" ]]; then
+      trace "FAIL: PyPTO needs managed bulk Qwen3-14B and a workspace containing pypto-worker and w5-worker.json"
+      return 1
+    fi
+  fi
   stage_qwen3_object_service_snapshot || return 1
   stage_flash_weight_catalog || return 1
   stage_w5_memory_shortpath_stream || return 1
@@ -2326,6 +2353,18 @@ build_w4_openEuler_initramfs() {
     [[ -f "$app_bin" ]] || continue
     cp -a "$app_bin" "$overlay_dir/bin/"
   done
+  if [[ -n "${SIM_W5_PYPTO_WORKER:-}" ]]; then
+    local cc
+    cc="$(detect_aarch64_linux_cc)"
+    if [[ -z "$cc" ]]; then
+      trace "FAIL: an AArch64 Linux compiler is required for the W5 rank library"
+      return 1
+    fi
+    mkdir -p "$overlay_dir/opt/ub_sim"
+    make -C "$ROOT_DIR/apps/llm_infer" CC="$cc" \
+      MEM_SERVICE_ROOT="${MEM_SERVICE_ROOT:-$ROOT_DIR/../../mem_service}" \
+      W5_RANK_LIBRARY="$overlay_dir/opt/ub_sim/libw5_pypto_rank.so" w5-pypto-rank || return 1
+  fi
   cp -a "$RUN_INITRAMFS_DIR/bin/run_app" "$overlay_dir/bin/run_app"
   cp -a "$RUN_INITRAMFS_DIR/tmp/." "$overlay_dir/tmp/" 2>/dev/null || true
   if [[ -d "$RUN_INITRAMFS_DIR/opt/ub_sim/deepseek_history" ]]; then
@@ -2742,6 +2781,12 @@ validate_node_log() {
       assert_log_has "$qemu_log" "QEMU_UB_GM_LOAD request=" "$node_id direct PTO TLOAD" || return 1
       assert_log_has "$qemu_log" "QEMU_UB_GM_STORE request=" "$node_id direct PTO TSTORE" || return 1
       assert_log_absent "$qemu_log" "managed-model-provider: .*completion=success" "$node_id callable-4 provider exclusion" || return 1
+    elif [[ -n "${SIM_W5_PYPTO_WORKER:-}" ]]; then
+      assert_log_has "$log_file" "^\\[w5_rank\\] start pid=[1-9][0-9]* role=${node_id}" "$node_id PyPTO rank entry" || return 1
+      assert_log_has "$log_file" "stage w5_managed_serving_runtime_open .*callable=0 control=mem_service data=obmm model_io_mode=pypto .*status=ok" "$node_id PyPTO runtime" || return 1
+      assert_log_count "$log_file" "stage w5_managed_model_range_complete node=${idx} .*callable=0 model_io=pypto .*status=ok" "$expected_managed_steps" "$node_id PyPTO model ranges" || return 1
+      assert_log_count "$log_file" "assessment managed_model_complete=true legacy_range_publish=not_run service_probe=not_run dispatch_path=mem_service_managed_pypto" "$expected_managed_steps" "$node_id PyPTO completion gate" || return 1
+      assert_log_absent "$qemu_log" "managed-model-provider: .*completion=success" "$node_id callable-4 provider exclusion" || return 1
     else
       assert_log_has "$log_file" "\\[w4_guest\\] stage w5_managed_serving_runtime_open .*callable=4 control=mem_service data=obmm model_io_mode=bulk_provider_callbacks model_tensor_address_space=HOST pto_instruction_io=0 status=ok" "$node_id managed runtime" || return 1
       assert_log_count "$log_file" "\\[w4_guest\\] stage w5_managed_model_range_complete node=${idx} .*callable=4 model_io=bulk .*status=ok" "$expected_managed_steps" "$node_id managed model ranges" || return 1
@@ -3129,6 +3174,10 @@ prepare_environment() {
       return 1
     fi
   else
+    if [[ -n "${SIM_W5_PYPTO_WORKER:-}" ]]; then
+      trace "FAIL: the PyPTO W5 rank requires an openEuler guest"
+      return 1
+    fi
     if ! build_w4_initramfs; then
       trace "FAIL: per-run initramfs build failed image=$RUN_INITRAMFS_IMAGE"
       return 1

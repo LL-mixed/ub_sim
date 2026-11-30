@@ -27,6 +27,8 @@ static unsigned publishes;
 static unsigned waits;
 static unsigned stages;
 static unsigned releases;
+static unsigned char local_result[48000];
+static bool local;
 static uint8_t completion_status = 1;
 static const char *stage_suffixes[] = {
     "/result", "/hidden", "/kv", "/terminal", "/token",
@@ -63,11 +65,14 @@ int w5_managed_object_acquire_cpu(
     struct mem_service_mapping_access_view *view_out)
 {
     static struct mem_service_mapping_lease lease = {1};
-    assert(object && !object->reader && !offset && length == sizeof(writer_bytes));
+    assert(object && !object->reader);
+    assert(local ? offset == 16384 && length == sizeof(local_result) :
+                   !offset && length == sizeof(writer_bytes));
     assert(flags == (MEM_SERVICE_CLIENT_MAP_READ | MEM_SERVICE_CLIENT_MAP_WRITE));
     *lease_out = &lease;
     *view_out = (struct mem_service_mapping_access_view) {
-        .base = object->bytes, .len = length, .flags = flags, .generation = 9,
+        .base = object->bytes + offset, .offset = offset, .len = length,
+        .flags = flags, .generation = 9,
     };
     return 0;
 }
@@ -77,8 +82,13 @@ int w5_managed_object_publish_range(
     struct mem_service_mapping_lease *cpu_lease, uint64_t offset,
     uint64_t length, uint64_t checksum)
 {
-    (void)object; (void)cpu_lease; (void)checksum;
-    assert(offset == 0 && length == W5_MANAGED_MODEL_CONTROL_BYTES);
+    (void)cpu_lease;
+    if (local) {
+        assert(offset == 16384 && length == sizeof(local_result) && checksum == 0x9988);
+        assert(!memcmp(object->bytes + offset, local_result, length));
+    } else {
+        assert(offset == 0 && length == W5_MANAGED_MODEL_CONTROL_BYTES);
+    }
     ++publishes;
     return 0;
 }
@@ -214,8 +224,9 @@ int llm_infer_decode_range_result(const void *result, size_t result_bytes,
     uint64_t allocation_offset, const struct llm_infer_range_identity *expected,
     struct llm_infer_range_result *out)
 {
-    assert(result == writer_bytes + 16384 && result_bytes == 49152 &&
-           allocation_offset == 16384 && expected->node == 2);
+    assert(allocation_offset == 16384 && expected->node == 2);
+    assert(local ? result == local_result && result_bytes == sizeof(local_result) :
+                   result == writer_bytes + 16384 && result_bytes == 49152);
     memset(out, 0, sizeof(*out));
     out->serialized_bytes = 48000;
     out->serialized_checksum = 0x9988;
@@ -312,5 +323,15 @@ int main(void)
            !strcmp(completion.error_code, "pto_ub_gm_access_denied"));
     assert(w5_managed_serving_release(&operation) == 0 && !operation);
     puts("w5_managed_serving_guest=pass callable=4 inputs=2 outputs=5 terminal_v2=1 token_v2=1");
+    local = true;
+    stages = 0;
+    writer.sealed = 0;
+    memset(local_result, 0x5a, sizeof(local_result));
+    assert(w5_managed_serving_prepare_local(&request, local_result, sizeof(local_result), &operation) == 0);
+    assert(w5_managed_serving_submit(operation) == -EINVAL);
+    assert(w5_managed_serving_finish(operation, &result, &status) == 0);
+    assert(writer.sealed && stages == 5 && waits == 1 && publishes == 3);
+    assert(result.reference_count == 5 && result.decoded.terminal.sampled_token == 99);
+    assert(w5_managed_serving_release(&operation) == 0 && !operation);
     return 0;
 }

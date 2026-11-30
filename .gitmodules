@@ -37,3 +37,9 @@
 	url = https://atomgit.com/openeuler/obmm.git
 	branch = master
 	ignore = all
+[submodule "vendor/pypto-serving"]
+	path = vendor/pypto-serving
+	url = https://github.com/LL-mixed/pypto-serving.git
+[submodule "vendor/w5-pypto"]
+	path = vendor/w5-pypto
+	url = https://github.com/hw-native-sys/pypto.git

@@ -38,6 +38,7 @@
 #include "qwen3_managed_serving_guest.h"
 #include "qwen3_pto_guest.h"
 #include "w5_managed_request_guest.h"
+#include "w5_managed_rank_io.h"
 #include "w5_managed_runtime_guest.h"
 #include "w5_managed_serving_guest.h"
 
@@ -141,8 +142,6 @@
     (W5_PTO_UB_GM_PROBE_BYTES / sizeof(float))
 #define W5_PTO_UB_GM_METADATA_BYTES 4096ULL
 #define W5_PTO_UB_GM_CALLABLE_ID 1ULL
-#define W5_MANAGED_CLEANUP_TIMEOUT_MS 5000ULL
-#define W5_MANAGED_READER_OPEN_ATTEMPTS 3U
 #define QWEN3_MEMORY_BOUNDARY_REGISTRY_MARKER 0x7735627265673030ULL
 #define QWEN3_MEMORY_BOUNDARY_REGISTRY_VERSION 1U
 #define QWEN3_MEMORY_BOUNDARY_REGISTRY_HEADER_BYTES 32ULL
@@ -2083,34 +2082,6 @@ static bool qwen3_find_logits_table_by_scan_for_step(volatile uint8_t *ep_mmio,
     return false;
 }
 
-struct llm_terminal_token_record {
-    uint64_t sampled_token;
-    uint64_t runner_up_token;
-    uint64_t margin_milli;
-    uint64_t logits_checksum;
-    uint64_t text_checksum;
-    uint64_t top_logit_bits;
-    uint64_t runner_up_logit_bits;
-    uint64_t full_vocab_checked_token_count;
-    uint64_t full_vocab_logits_checksum;
-    uint64_t piece_word0;
-    uint64_t piece_word1;
-    uint64_t candidate_count;
-    uint64_t candidate_tokens[4];
-    uint64_t candidate_logit_bits[4];
-    uint64_t candidate_text_checksums[4];
-    uint64_t candidate_piece_bytes[4];
-    uint64_t candidate_piece_word0[4];
-    uint64_t candidate_piece_word1[4];
-};
-
-_Static_assert(offsetof(struct llm_terminal_token_record, text_checksum) ==
-                   4ULL * sizeof(uint64_t),
-               "terminal token logits fields must stay tightly packed");
-_Static_assert(offsetof(struct llm_terminal_token_record, piece_word1) ==
-                   10ULL * sizeof(uint64_t),
-               "terminal token text fields must stay tightly packed");
-
 struct w4_qwen3_engram_token_projection_entry {
     uint64_t raw_token_id;
     uint64_t canonical_token_id;
@@ -2132,13 +2103,6 @@ struct w4_qwen3_engram_config {
     uint64_t blocked_token_count;
     struct w4_qwen3_engram_token_projection_entry *token_projection;
     uint64_t token_projection_count;
-};
-
-struct llm_sampler_config {
-    uint64_t top_k;
-    uint64_t top_p_milli;
-    uint64_t temperature_milli;
-    uint64_t seed;
 };
 
 #define QWEN3_MEMORY_SHORTPATH_STREAM_MAX 256U
@@ -2287,11 +2251,6 @@ struct w4_qwen3_engram_step_timing {
     uint64_t policy_select_ms;
     uint64_t decision_publish_ms;
 };
-
-static bool llm_infer_terminal_token_candidate_index(
-    const struct llm_terminal_token_record *terminal_token,
-    uint64_t token,
-    uint64_t *index_out);
 
 static int model_read_terminal_token_record_for_step(
     volatile uint8_t *ep_mmio,
@@ -2459,109 +2418,6 @@ static int deepseek_v4_flash_direct_terminal_record(
         mem_service_deepseek_v4_flash_vocab_size(), record);
 }
 
-static uint64_t w5_managed_identity_hash(const char *text)
-{
-    uint64_t hash = UINT64_C(1469598103934665603);
-
-    if (!text || !text[0]) return 1;
-    for (const unsigned char *cursor = (const unsigned char *)text;
-         *cursor; ++cursor)
-        hash = (hash ^ *cursor) * UINT64_C(1099511628211);
-    return hash ? hash : 1;
-}
-
-static uint64_t w5_managed_provider_bootstrap_generation(
-    const char *run_id,
-    uint64_t gva_bootstrap_generation)
-{
-    uint64_t generation = w5_managed_identity_hash(run_id) ^
-        UINT64_C(0xd6e8feb86659fd93);
-
-    if (!generation || generation == gva_bootstrap_generation)
-        generation = gva_bootstrap_generation == UINT64_MAX
-            ? UINT64_C(1) : gva_bootstrap_generation + 1U;
-    return generation;
-}
-
-static int w5_managed_reference_key(char *out, size_t capacity,
-                                    uint64_t run, uint64_t request,
-                                    uint32_t producer, uint64_t step,
-                                    const char *suffix)
-{
-    char allocation[65];
-    int length;
-
-    if (!out || !suffix || !suffix[0] ||
-        llm_infer_managed_object_key(allocation, sizeof(allocation), run,
-                                     request, producer, step) != 0)
-        return -EINVAL;
-    length = snprintf(out, capacity, "%s/%s", allocation, suffix);
-    return length < 0 || (size_t)length >= capacity ? -ENAMETOOLONG : 0;
-}
-
-static int w5_managed_read_token(
-    struct w5_managed_object_guest *object,
-    uint64_t expected_step,
-    uint64_t vocab_size,
-    uint64_t *token_out)
-{
-    const struct lingqu_object_ref_wire_v2 *reference;
-    struct mem_service_mapping_lease *lease = NULL;
-    struct mem_service_mapping_access_view view;
-    uint64_t words[8];
-    int rc;
-
-    if (!object || !token_out || !vocab_size) return -EINVAL;
-    reference = w5_managed_object_reference(object);
-    if (!reference ||
-        reference->object.object_kind != MEM_SERVICE_OBMM_KIND_MODEL_TOKEN_RESULT ||
-        reference->object.payload_bytes != MEM_SERVICE_OBMM_MODEL_TOKEN_RESULT_BYTES)
-        return -ESTALE;
-    rc = w5_managed_object_acquire_cpu(object, 0,
-        MEM_SERVICE_OBMM_MODEL_TOKEN_RESULT_BYTES,
-        MEM_SERVICE_CLIENT_MAP_READ, &lease, &view);
-    if (rc) return rc;
-    memcpy(words, view.base, sizeof(words));
-    rc = mem_service_mapping_lease_release(lease);
-    if (rc) return rc;
-    if (words[0] != expected_step || words[1] >= vocab_size) return -EPROTO;
-    *token_out = words[1];
-    return 0;
-}
-
-static void w5_managed_terminal_record(
-    const struct llm_infer_terminal_result *source,
-    struct llm_terminal_token_record *target)
-{
-    memset(target, 0, sizeof(*target));
-    target->sampled_token = source->sampled_token;
-    target->runner_up_token = source->runner_up_token;
-    target->margin_milli = source->margin_milli;
-    target->logits_checksum = source->logits_checksum;
-    target->text_checksum = source->text_checksum;
-    target->top_logit_bits = source->top_logit_bits;
-    target->runner_up_logit_bits = source->runner_up_logit_bits;
-    target->full_vocab_checked_token_count =
-        source->full_vocab_checked_token_count;
-    target->full_vocab_logits_checksum = source->full_vocab_logits_checksum;
-    target->piece_word0 = source->piece_word0;
-    target->piece_word1 = source->piece_word1;
-    target->candidate_count = source->candidate_count;
-    for (uint64_t index = 0;
-         index < source->candidate_count && index < LLM_INFER_TERMINAL_CANDIDATES;
-         ++index) {
-        target->candidate_tokens[index] = source->candidate_tokens[index];
-        target->candidate_logit_bits[index] = source->candidate_logit_bits[index];
-        target->candidate_text_checksums[index] =
-            source->candidate_text_checksums[index];
-        target->candidate_piece_bytes[index] = source->candidate_piece_bytes[index];
-        target->candidate_piece_word0[index] =
-            source->candidate_piece_word0[index];
-        target->candidate_piece_word1[index] =
-            source->candidate_piece_word1[index];
-    }
-}
-
 static int w5_managed_round_close(struct w5_managed_round_state *state)
 {
     enum mem_service_wire_status status = MEM_SERVICE_WIRE_STATUS_INTERNAL;
@@ -2626,83 +2482,6 @@ static int w5_managed_round_close(struct w5_managed_round_state *state)
     memset(&state->deepseek_output, 0, sizeof(state->deepseek_output));
     memset(&state->deepseek_result, 0, sizeof(state->deepseek_result));
     return 0;
-}
-
-static int w5_managed_open_reader(
-    struct w5_managed_runtime_guest *runtime,
-    const char *reference_key,
-    uint32_t local_node,
-    uint64_t step,
-    char role,
-    uint64_t timeout_ms,
-    struct w5_managed_object_guest **object_out,
-    enum mem_service_wire_status *status_out)
-{
-    uint32_t attempt;
-    uint64_t reference_hash;
-    int rc = -EINVAL;
-
-    if (!runtime || !reference_key || !object_out || *object_out ||
-        !status_out)
-        return -EINVAL;
-    reference_hash = w5_managed_identity_hash(reference_key);
-    for (attempt = 0; attempt < W5_MANAGED_READER_OPEN_ATTEMPTS; ++attempt) {
-        struct w5_managed_reader_config config;
-        enum mem_service_wire_status open_status;
-        char session[MEM_SERVICE_CLIENT_ALLOCATION_SESSION_ID_LEN];
-        char operation[48];
-        uint32_t cleanup_retries = 0;
-        int cleanup_rc;
-        int length;
-
-        length = snprintf(session, sizeof(session),
-                          "managed-%08" PRIx32 "-%016" PRIx64
-                          "-%016" PRIx64 "-%c-%02" PRIx32,
-                          local_node, reference_hash, step, role, attempt);
-        if (length < 0 || (size_t)length >= sizeof(session))
-            return -ENAMETOOLONG;
-        length = snprintf(operation, sizeof(operation),
-                          "r%08" PRIx32 "-%016" PRIx64
-                          "-%016" PRIx64 "-%c%02" PRIx32,
-                          local_node, reference_hash, step, role, attempt);
-        if (length < 0 || (size_t)length >= sizeof(operation))
-            return -ENAMETOOLONG;
-        config = (struct w5_managed_reader_config) {
-            .reference_key = reference_key,
-            .holder_node_id = w5_managed_runtime_client_node_id(runtime),
-            .holder_provider_incarnation =
-                w5_managed_runtime_client_provider_incarnation(runtime),
-            .session_id = session,
-            .operation_prefix = operation,
-            .timeout_ms = timeout_ms,
-            .pin_limit = 8,
-        };
-        open_status = MEM_SERVICE_WIRE_STATUS_INTERNAL;
-        rc = w5_managed_reader_open(w5_managed_runtime_client(runtime),
-            w5_managed_runtime_channel(runtime),
-            w5_managed_runtime_domain(runtime), &config, object_out,
-            &open_status);
-        if (!rc) {
-            *status_out = open_status;
-            return 0;
-        }
-        if (*object_out) {
-            cleanup_rc = w5_managed_object_close_bounded(object_out,
-                status_out, W5_MANAGED_CLEANUP_TIMEOUT_MS, &cleanup_retries);
-            if (cleanup_rc)
-                return cleanup_rc;
-        }
-        *status_out = open_status;
-        if (rc != MEM_SERVICE_MAPPING_CLEANUP_REQUIRED ||
-            attempt + 1U == W5_MANAGED_READER_OPEN_ATTEMPTS)
-            return rc;
-        printf("[w4_guest] stage w5_managed_reader_open_recovered"
-               " role=%c node=%u step=%" PRIu64
-               " attempt=%u cleanup_retries=%u status=retrying\n",
-               role, local_node + 1U, step, attempt + 1U,
-               cleanup_retries);
-    }
-    return rc;
 }
 
 static int w6_managed_import_history(
@@ -2822,73 +2601,6 @@ static int w6_managed_retire_history(
         printf("[w6_history] node=%u generation=%" PRIu64
                " state=%s reader_released=1 status=retired\n",
                node + 1U, allocation.generation, allocation.state);
-    }
-    return rc;
-}
-
-static int w5_managed_load_previous_token(
-    struct w5_managed_runtime_guest *runtime,
-    struct w5_managed_round_state *state,
-    uint64_t run,
-    uint64_t request,
-    uint32_t local_node,
-    uint32_t pipeline_nodes,
-    uint64_t step,
-    uint64_t vocab_size,
-    uint64_t timeout_ms,
-    uint64_t *token_out)
-{
-    enum mem_service_wire_status status = MEM_SERVICE_WIRE_STATUS_INTERNAL;
-    char reference_key[MEM_SERVICE_CLIENT_ALLOCATION_KEY_LEN];
-    uint32_t cleanup_retries = 0;
-    int rc;
-
-    if (!runtime || !state || !pipeline_nodes || step == 0 || !token_out)
-        return -EINVAL;
-    rc = w5_managed_reference_key(reference_key, sizeof(reference_key), run,
-        request, pipeline_nodes - 1U, step - 1U, "token");
-    if (rc)
-        return rc;
-    status = MEM_SERVICE_WIRE_STATUS_INTERNAL;
-    rc = w5_managed_open_reader(runtime, reference_key, local_node, step,
-        't', timeout_ms, &state->token, &status);
-    if (rc) {
-        fprintf(stderr,
-                "[w4_guest] managed previous token stage=open"
-                " node=%u step=%" PRIu64 " rc=%d status=%s\n",
-                local_node + 1U, step, rc,
-                mem_service_wire_status_name(status));
-        return rc;
-    }
-    if (!rc)
-        rc = w5_managed_read_token(state->token, step - 1U, vocab_size,
-                                   token_out);
-    if (rc) {
-        fprintf(stderr,
-                "[w4_guest] managed previous token stage=read"
-                " node=%u step=%" PRIu64 " rc=%d status=%s\n",
-                local_node + 1U, step, rc,
-                mem_service_wire_status_name(status));
-        return rc;
-    }
-    if (local_node != 0U) {
-        rc = w5_managed_object_close_bounded(&state->token, &status,
-            W5_MANAGED_CLEANUP_TIMEOUT_MS, &cleanup_retries);
-        if (rc) {
-            fprintf(stderr,
-                    "[w4_guest] managed previous token stage=close"
-                    " node=%u step=%" PRIu64
-                    " rc=%d status=%s retries=%u\n",
-                    local_node + 1U, step, rc,
-                    mem_service_wire_status_name(status), cleanup_retries);
-            return rc;
-        }
-        if (cleanup_retries) {
-            printf("[w4_guest] stage w5_managed_object_cleanup_recovered"
-                   " object=previous_token node=%u step=%" PRIu64
-                   " retries=%u status=ok\n",
-                   local_node + 1U, step, cleanup_retries);
-        }
     }
     return rc;
 }
@@ -3283,24 +2995,13 @@ static int w5_managed_run_model_range(
     const uint64_t output_offset =
         (W5_MANAGED_MODEL_CONTROL_BYTES + PAGE_SIZE_BYTES - 1U) &
         ~(PAGE_SIZE_BYTES - 1U);
-    const struct mem_service_client *client;
-    const struct mem_service_provider_channel *channel;
-    struct mem_service_access_domain *domain;
     struct w5_managed_serving_request operation_request;
-    struct w5_managed_writer_config writer_config;
     struct lingqu_shmem_pto_completion completion;
     enum mem_service_wire_status status = MEM_SERVICE_WIRE_STATUS_INTERNAL;
     uint8_t prompt_prefix[W5_MANAGED_MODEL_PREFIX_BYTES];
-    char allocation_key[65];
     char reference_key[MEM_SERVICE_CLIENT_ALLOCATION_KEY_LEN];
-    char home_node[MEM_SERVICE_CLIENT_PROVIDER_NODE_ID_LEN];
-    char session[MEM_SERVICE_CLIENT_ALLOCATION_SESSION_ID_LEN];
-    char operation[48];
     uint64_t metadata_iova = 0;
-    uint64_t allocation_hash;
-    uint64_t allocation_bytes;
     uint64_t started_ms;
-    int length;
     int rc;
 
     if (!runtime || !state || !ep_mmio || !pipeline_nodes ||
@@ -3317,13 +3018,6 @@ static int w5_managed_run_model_range(
         return -EINVAL;
     if (output_offset > UINT64_MAX - output_capacity)
         return -EOVERFLOW;
-    allocation_bytes = output_offset + output_capacity;
-    client = w5_managed_runtime_client(runtime);
-    channel = w5_managed_runtime_channel(runtime);
-    domain = w5_managed_runtime_domain(runtime);
-    if (!client || !channel || !domain)
-        return -ENODEV;
-
     if (layer_start > 0U) {
         rc = w5_managed_reference_key(reference_key, sizeof(reference_key),
             run, serving_request, local_node - 1U, decode_step, "hidden");
@@ -3349,41 +3043,12 @@ static int w5_managed_run_model_range(
         if (rc)
             return rc;
     }
-    rc = llm_infer_managed_object_key(allocation_key, sizeof(allocation_key),
-        run, serving_request, local_node, decode_step);
-    length = snprintf(home_node, sizeof(home_node), "guest-node-%u",
-                      local_node);
-    if (rc || length < 0 || (size_t)length >= sizeof(home_node))
-        return rc ? rc : -ENAMETOOLONG;
-    allocation_hash = w5_managed_identity_hash(allocation_key);
-    length = snprintf(session, sizeof(session),
-                      "managed-w-%08" PRIx32 "-%016" PRIx64
-                      "-%016" PRIx64,
-                      local_node, allocation_hash, decode_step);
-    if (length < 0 || (size_t)length >= sizeof(session))
-        return -ENAMETOOLONG;
-    length = snprintf(operation, sizeof(operation),
-                      "mw-%08" PRIx32 "-%016" PRIx64
-                      "-%016" PRIx64,
-                      local_node, allocation_hash, decode_step);
-    if (length < 0 || (size_t)length >= sizeof(operation))
-        return -ENAMETOOLONG;
-    writer_config = (struct w5_managed_writer_config) {
-        .key = allocation_key,
-        .home_node = home_node,
-        .holder_node_id = w5_managed_runtime_client_node_id(runtime),
-        .holder_provider_incarnation =
-            w5_managed_runtime_client_provider_incarnation(runtime),
-        .session_id = session,
-        .operation_prefix = operation,
-        .size_bytes = allocation_bytes,
-        .timeout_ms = timeout_ms,
-        .pin_limit = 8,
-    };
-    rc = w5_managed_writer_open(client, channel, domain, &writer_config,
-                                &state->writer, &status);
+    rc = w5_managed_open_writer(runtime, run, serving_request, local_node,
+        decode_step,
+        output_offset + output_capacity, timeout_ms, &state->writer, &status);
     if (rc)
         return rc;
+
 
     state->metadata = mmap(NULL, W5_PTO_UB_GM_METADATA_BYTES,
                            PROT_READ | PROT_WRITE,
@@ -4228,323 +3893,6 @@ static bool qwen3_guest_engram_token_blocked(const struct w4_qwen3_engram_config
         }
     }
     return false;
-}
-
-static int64_t llm_infer_logit_score_milli(uint64_t logit_bits, int64_t fallback)
-{
-    union {
-        uint32_t bits;
-        float value;
-    } logit;
-
-    if (logit_bits == 0) {
-        return fallback;
-    }
-    logit.bits = (uint32_t)logit_bits;
-    if (!(logit.value == logit.value) || logit.value > 9000000.0f ||
-        logit.value < -9000000.0f) {
-        return fallback;
-    }
-    return (int64_t)(logit.value * 1000.0f);
-}
-
-static bool llm_infer_terminal_token_candidate_index(
-    const struct llm_terminal_token_record *terminal_token,
-    uint64_t token,
-    uint64_t *index_out)
-{
-    if (!terminal_token) {
-        return false;
-    }
-    for (uint64_t i = 0; i < terminal_token->candidate_count && i < 4U; ++i) {
-        if (terminal_token->candidate_tokens[i] == token) {
-            if (index_out) {
-                *index_out = i;
-            }
-            return true;
-        }
-    }
-    return false;
-}
-
-static uint64_t llm_infer_sampler_mix64(uint64_t value)
-{
-    value += 0x9e3779b97f4a7c15ULL;
-    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
-    return value ^ (value >> 31);
-}
-
-static bool llm_infer_rewrite_terminal_token_record_for_selected_candidate(
-    struct llm_terminal_token_record *terminal_token,
-    uint32_t local_node,
-    uint64_t decode_step,
-    uint64_t raw_sampled_token,
-    uint64_t selected_token,
-    const char *stage_name,
-    const char *text_source)
-{
-    uint64_t raw_index = UINT64_MAX;
-    uint64_t selected_index = UINT64_MAX;
-    uint64_t raw_logit_bits = 0;
-    uint64_t selected_logit_bits = 0;
-    uint64_t selected_text_checksum = 0;
-    uint64_t selected_piece_word0 = 0;
-    uint64_t selected_piece_word1 = 0;
-    uint64_t old_text_checksum;
-    uint64_t old_piece_word0;
-    uint64_t old_piece_word1;
-
-    if (!terminal_token) {
-        return false;
-    }
-    old_text_checksum = terminal_token->text_checksum;
-    old_piece_word0 = terminal_token->piece_word0;
-    old_piece_word1 = terminal_token->piece_word1;
-    (void)llm_infer_terminal_token_candidate_index(terminal_token,
-                                               raw_sampled_token,
-                                               &raw_index);
-    if (!llm_infer_terminal_token_candidate_index(terminal_token,
-                                              selected_token,
-                                              &selected_index)) {
-        printf("[w4_guest] fail qwen3 terminal rewrite missing selected candidate"
-               " local=node%u step=%" PRIu64
-               " raw_token=%" PRIu64 " selected_token=%" PRIu64
-               " candidate_count=%" PRIu64 "\n",
-               local_node + 1U,
-               decode_step,
-               raw_sampled_token,
-               selected_token,
-               terminal_token->candidate_count);
-        return false;
-    }
-    if (raw_index != UINT64_MAX) {
-        raw_logit_bits = terminal_token->candidate_logit_bits[raw_index];
-    }
-    selected_logit_bits = terminal_token->candidate_logit_bits[selected_index];
-    selected_text_checksum =
-        terminal_token->candidate_text_checksums[selected_index];
-    selected_piece_word0 = terminal_token->candidate_piece_word0[selected_index];
-    selected_piece_word1 = terminal_token->candidate_piece_word1[selected_index];
-    if (selected_text_checksum == 0 ||
-        (selected_piece_word0 == 0 && selected_piece_word1 == 0)) {
-        printf("[w4_guest] fail qwen3 terminal rewrite missing selected candidate"
-               " text metadata local=node%u step=%" PRIu64
-               " raw_token=%" PRIu64 " selected_token=%" PRIu64
-               " candidate_count=%" PRIu64 "\n",
-               local_node + 1U,
-               decode_step,
-               raw_sampled_token,
-               selected_token,
-               terminal_token->candidate_count);
-        return false;
-    }
-
-    terminal_token->sampled_token = selected_token;
-    terminal_token->text_checksum = selected_text_checksum;
-    terminal_token->piece_word0 = selected_piece_word0;
-    terminal_token->piece_word1 = selected_piece_word1;
-    terminal_token->top_logit_bits = selected_logit_bits;
-    if (selected_token != raw_sampled_token) {
-        terminal_token->runner_up_token = raw_sampled_token;
-        terminal_token->runner_up_logit_bits = raw_logit_bits;
-        terminal_token->margin_milli = 0;
-    }
-    printf("[w4_guest] stage %s local=node%u"
-           " step=%" PRIu64 " raw_token=%" PRIu64
-           " selected_token=%" PRIu64 " selected_rank=%" PRIu64
-           " runner_up=%" PRIu64
-           " old_text_checksum=0x%016" PRIx64
-           " new_text_checksum=0x%016" PRIx64
-           " old_piece_word0=0x%016" PRIx64
-           " old_piece_word1=0x%016" PRIx64
-           " new_piece_word0=0x%016" PRIx64
-           " new_piece_word1=0x%016" PRIx64
-           " text_source=%s status=ok\n",
-           stage_name ? stage_name : "qwen3_terminal_record_rewrite",
-           local_node + 1U,
-           decode_step,
-           raw_sampled_token,
-           selected_token,
-           selected_index,
-           terminal_token->runner_up_token,
-           old_text_checksum,
-           terminal_token->text_checksum,
-           old_piece_word0,
-           old_piece_word1,
-           terminal_token->piece_word0,
-           terminal_token->piece_word1,
-           text_source ? text_source : "selected_candidate_text_metadata");
-    return true;
-}
-
-static int llm_infer_apply_top_k_sampler(
-    const struct llm_sampler_config *config,
-    struct llm_terminal_token_record *terminal_token,
-    uint32_t local_node,
-    uint64_t decode_step,
-    uint64_t position,
-    uint64_t *selected_token_out)
-{
-    uint64_t effective_top_k;
-    uint64_t nucleus_count = 0;
-    uint64_t sorted_indices[4] = {0, 1, 2, 3};
-    int64_t scores[4] = {0};
-    double weights[4] = {0};
-    double total_weight = 0.0;
-    double nucleus_weight = 0.0;
-    double cumulative_weight = 0.0;
-    double max_scaled_score = -1.0e300;
-    double temperature;
-    double top_p;
-    double draw;
-    double acc = 0.0;
-    uint64_t selected_index = 0;
-    uint64_t raw_token;
-    uint64_t seed;
-    uint64_t mixed;
-
-    if (!config || !terminal_token || !selected_token_out) {
-        return -1;
-    }
-    raw_token = terminal_token->sampled_token;
-    *selected_token_out = raw_token;
-    if (config->top_k == 1) {
-        return llm_infer_rewrite_terminal_token_record_for_selected_candidate(
-            terminal_token,
-            local_node,
-            decode_step,
-            raw_token,
-            raw_token,
-            "llm_infer_sampler_terminal_record_rewrite",
-            "greedy_candidate_text_metadata") ? 0 : -1;
-    }
-    if (terminal_token->candidate_count == 0 || terminal_token->candidate_count > 4) {
-        fprintf(stderr,
-                "[w4_guest] fail qwen3 sampler candidate_count invalid step=%" PRIu64
-                " candidate_count=%" PRIu64 "\n",
-                decode_step,
-                terminal_token->candidate_count);
-        return -1;
-    }
-    if (config->top_p_milli == 0 || config->top_p_milli > 1000 ||
-        config->temperature_milli == 0) {
-        fprintf(stderr,
-                "[w4_guest] fail qwen3 sampler config invalid step=%" PRIu64
-                " top_p_milli=%" PRIu64 " temperature_milli=%" PRIu64 "\n",
-                decode_step,
-                config->top_p_milli,
-                config->temperature_milli);
-        return -1;
-    }
-    effective_top_k =
-        config->top_k == 0 || config->top_k > terminal_token->candidate_count ?
-            terminal_token->candidate_count :
-            config->top_k;
-    temperature = (double)config->temperature_milli / 1000.0;
-    top_p = (double)config->top_p_milli / 1000.0;
-    for (uint64_t i = 0; i < terminal_token->candidate_count; ++i) {
-        scores[i] = llm_infer_logit_score_milli(
-            terminal_token->candidate_logit_bits[i],
-            -(int64_t)i);
-    }
-    for (uint64_t i = 0; i < effective_top_k; ++i) {
-        for (uint64_t j = i + 1; j < effective_top_k; ++j) {
-            if (scores[sorted_indices[j]] > scores[sorted_indices[i]]) {
-                uint64_t tmp = sorted_indices[i];
-
-                sorted_indices[i] = sorted_indices[j];
-                sorted_indices[j] = tmp;
-            }
-        }
-    }
-    for (uint64_t rank = 0; rank < effective_top_k; ++rank) {
-        uint64_t candidate_index = sorted_indices[rank];
-        double scaled_score =
-            ((double)scores[candidate_index] / 1000.0) / temperature;
-
-        if (scaled_score > max_scaled_score) {
-            max_scaled_score = scaled_score;
-        }
-    }
-    for (uint64_t rank = 0; rank < effective_top_k; ++rank) {
-        uint64_t candidate_index = sorted_indices[rank];
-        double scaled_score =
-            ((double)scores[candidate_index] / 1000.0) / temperature;
-
-        weights[candidate_index] = exp(scaled_score - max_scaled_score);
-        if (!(weights[candidate_index] > 0.0) ||
-            weights[candidate_index] != weights[candidate_index]) {
-            weights[candidate_index] = 0.0;
-        }
-        total_weight += weights[candidate_index];
-    }
-    if (!(total_weight > 0.0)) {
-        for (uint64_t rank = 0; rank < effective_top_k; ++rank) {
-            weights[sorted_indices[rank]] = 1.0;
-        }
-        total_weight = (double)effective_top_k;
-    }
-    for (uint64_t rank = 0; rank < effective_top_k; ++rank) {
-        uint64_t candidate_index = sorted_indices[rank];
-
-        nucleus_weight += weights[candidate_index];
-        cumulative_weight = nucleus_weight / total_weight;
-        nucleus_count = rank + 1U;
-        if (cumulative_weight >= top_p || rank + 1U == effective_top_k) {
-            break;
-        }
-    }
-    seed = config->seed ^
-           llm_infer_sampler_mix64(decode_step) ^
-           llm_infer_sampler_mix64(position << 1) ^
-           llm_infer_sampler_mix64(terminal_token->logits_checksum) ^
-           llm_infer_sampler_mix64(terminal_token->full_vocab_logits_checksum);
-    mixed = llm_infer_sampler_mix64(seed);
-    draw = ((double)(mixed >> 11) * (1.0 / 9007199254740992.0)) * nucleus_weight;
-    for (uint64_t rank = 0; rank < nucleus_count; ++rank) {
-        uint64_t candidate_index = sorted_indices[rank];
-
-        acc += weights[candidate_index];
-        if (draw < acc) {
-            selected_index = candidate_index;
-            break;
-        }
-    }
-    *selected_token_out = terminal_token->candidate_tokens[selected_index];
-    printf("[w4_guest] stage qwen3_sampler_token_select local=node%u"
-           " step=%" PRIu64 " position=%" PRIu64
-           " policy=top_k_top_p_temperature"
-           " top_k=%" PRIu64 " effective_top_k=%" PRIu64
-           " top_p_milli=%" PRIu64 " temperature_milli=%" PRIu64
-           " nucleus_count=%" PRIu64
-           " seed=%" PRIu64 " draw_unit_milli=%" PRIu64
-           " total_weight_milli=%" PRIu64 " nucleus_weight_milli=%" PRIu64
-           " raw_token=%" PRIu64 " selected_token=%" PRIu64
-           " selected_rank=%" PRIu64 " source=terminal_logits status=ok\n",
-           local_node + 1U,
-           decode_step,
-           position,
-           config->top_k,
-           effective_top_k,
-           config->top_p_milli,
-           config->temperature_milli,
-           nucleus_count,
-           config->seed,
-           (uint64_t)((draw / nucleus_weight) * 1000.0),
-           (uint64_t)(total_weight * 1000.0),
-           (uint64_t)(nucleus_weight * 1000.0),
-           raw_token,
-           *selected_token_out,
-           selected_index);
-    return llm_infer_rewrite_terminal_token_record_for_selected_candidate(
-        terminal_token,
-        local_node,
-        decode_step,
-        raw_token,
-        *selected_token_out,
-        "llm_infer_sampler_terminal_record_rewrite",
-        "sampler_selected_candidate_text_metadata") ? 0 : -1;
 }
 
 static void qwen3_token_piece(uint64_t sampled_token, uint64_t *word0, uint64_t *word1);
@@ -13796,7 +13144,7 @@ decode_round_start:
             goto out;
         }
         managed_rc = w5_managed_load_previous_token(w5_managed_runtime,
-            &w5_managed_round, w5_managed_run, w5_managed_request,
+            &w5_managed_round.token, w5_managed_run, w5_managed_request,
             local_node, cluster_node_count, guest_decode_step,
             w4_runtime_vocab_size(), w5_managed_timeout_ms,
             &previous_token);
@@ -15004,8 +14352,7 @@ decode_round_start:
             }
             model_log_terminal_logits_observation(round_dispatch_node,
                 guest_decode_step, &w5_managed_terminal_token,
-                w6_model_direct ? w6_model_direct_logits_source() :
-                                  "managed_callable4_logits");
+                w6_model_direct ? w6_model_direct_logits_source() : "managed_callable4_logits");
             qwen3_step_terminal_observed = true;
             if (guest_decode_step <
                 sizeof(qwen3_terminal_tokens) /

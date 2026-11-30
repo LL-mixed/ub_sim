@@ -147,6 +147,13 @@ LOG_DIR="$ROOT_DIR/logs"
 APPEND_EXTRA="${APPEND_EXTRA:-linqu_probe_skip=1 linqu_probe_load_helper=1}"
 QEMU_MEM="${QEMU_MEM:-2G}"
 QEMU_SMP="${QEMU_SMP:-2}"
+QEMU_CPU="${QEMU_CPU:-cortex-a57}"
+QEMU_ACCEL="${QEMU_ACCEL:-tcg}"
+SIM_GUEST_WORKSPACE="${SIM_GUEST_WORKSPACE:-}"
+if [[ -n "$SIM_GUEST_WORKSPACE" && ! -d "$SIM_GUEST_WORKSPACE" ]]; then
+  echo "SIM_GUEST_WORKSPACE must name an existing directory" >&2
+  exit 2
+fi
 CONTROL_LOG="$LOG_DIR/${RUN_ID}_headless8/control.log"
 CLEANUP_SCRIPT="$OUT_DIR/headless_eight_node_cleanup.${RUN_ID}.sh"
 ENV_FILE="${ENV_FILE:-$OUT_DIR/headless_eight_node_env.${RUN_ID}.sh}"
@@ -319,7 +326,8 @@ start_node() {
   local -a guest_qemu_args=(
     -S
     -M virt,gic-version=3,its=on,ummu=on,ub-cluster-mode=on
-    -cpu cortex-a57
+    -cpu "$QEMU_CPU"
+    -accel "$QEMU_ACCEL"
     -smp "$QEMU_SMP"
     -m "$QEMU_MEM"
     -nodefaults
@@ -334,6 +342,12 @@ start_node() {
     -chardev socket,id=ser0,path="$serial_socket",server=on,wait=off,logfile="$guest_log",logappend=off
     -serial chardev:ser0
   )
+  if [[ -n "$SIM_GUEST_WORKSPACE" ]]; then
+    guest_qemu_args+=(
+      -fsdev "local,id=ubwork,path=$SIM_GUEST_WORKSPACE,security_model=none,multidevs=remap"
+      -device virtio-9p-pci,fsdev=ubwork,mount_tag=ubwork
+    )
+  fi
 
   if [[ "$UB_GUEST_ENGINE" == "openEuler" ]]; then
     ub_guest_boot_args "$node_id" "console=ttyAMA0 rdinit=${RDINIT} ${node_append_extra}"
@@ -617,6 +631,8 @@ log "run_id=$RUN_ID"
 log "qemu_bin=$QEMU_BIN"
 log "qemu_mem=$QEMU_MEM"
 log "qemu_smp=$QEMU_SMP"
+log "qemu_cpu=$QEMU_CPU"
+log "qemu_accel=$QEMU_ACCEL"
 log "topology=$TOPOLOGY_FILE"
 log "cluster_node_count=$SIM_W5_CLUSTER_NODE_COUNT"
 log "append_extra=$APPEND_EXTRA"

@@ -7,6 +7,9 @@
 #include <stdexcept>
 #include <vector>
 
+#ifdef __CPU_SIM
+#define PTO_CPU_LEGACY_LAZY_TILE_STORAGE
+#endif
 #include <pto/pto-inst.hpp>
 
 namespace lingqu::qwen3_pto {

@@ -1827,12 +1827,12 @@ extern "C" __aicore__ __attribute__((always_inline)) void kernel_entry(__gm__ in
                       BLayout::ColMajor, K, N, SLayout::RowMajor, 512>;
     using MatScaleA = Tile<TileType::Mat, float8_e8m0_t, M, ScaleK,
                            BLayout::RowMajor, M, ScaleK, SLayout::RowMajor, 32>;
-    using MatScaleB = Tile<TileType::Mat, float8_e8m0_t, K, N,
+    using MatScaleB = Tile<TileType::Mat, float8_e8m0_t, ScaleK, N,
                            BLayout::ColMajor, ScaleK, N, SLayout::ColMajor, 32>;
     using Left = TileLeft<float8_e4m3_t, M, K, M, K>;
     using Right = TileRight<float8_e4m3_t, K, N, K, N>;
     using LeftScale = TileLeftScale<float8_e8m0_t, M, ScaleK, M, ScaleK>;
-    using RightScale = TileRightScale<float8_e8m0_t, K, N, ScaleK, N>;
+    using RightScale = TileRightScale<float8_e8m0_t, ScaleK, N, ScaleK, N>;
     using Acc = TileAcc<float, M, N, M, N>;
 
     MatA a_mat;
@@ -1856,9 +1856,9 @@ extern "C" __aicore__ __attribute__((always_inline)) void kernel_entry(__gm__ in
     TASSIGN(a_tile, 0x0);
     TASSIGN(b_tile, 0x0);
     TASSIGN(c_tile, 0x0);
-    TASSIGN(a_scale_tile, addr);
-    addr += LeftScale::Numel * sizeof(typename LeftScale::DType);
-    TASSIGN(b_scale_tile, addr);
+    // Both scale tiles have dedicated L0 regions.
+    TASSIGN(a_scale_tile, 0x0);
+    TASSIGN(b_scale_tile, 0x0);
 
     GlobalA global_a(activation);
     GlobalB global_b(weight);
@@ -1965,12 +1965,12 @@ extern "C" __aicore__ __attribute__((always_inline)) void kernel_entry(__gm__ in
                       BLayout::ColMajor, TileK, N, SLayout::RowMajor, 512>;
     using MatScaleA = Tile<TileType::Mat, float8_e8m0_t, M, ScaleK,
                            BLayout::RowMajor, M, ScaleK, SLayout::RowMajor, 32>;
-    using MatScaleB = Tile<TileType::Mat, float8_e8m0_t, TileK, N,
+    using MatScaleB = Tile<TileType::Mat, float8_e8m0_t, ScaleK, N,
                            BLayout::ColMajor, ScaleK, N, SLayout::ColMajor, 32>;
     using Left = TileLeft<float8_e4m3_t, M, TileK, M, TileK>;
     using Right = TileRight<float8_e4m3_t, TileK, N, TileK, N>;
     using LeftScale = TileLeftScale<float8_e8m0_t, M, ScaleK, M, ScaleK>;
-    using RightScale = TileRightScale<float8_e8m0_t, TileK, N, ScaleK, N>;
+    using RightScale = TileRightScale<float8_e8m0_t, ScaleK, N, ScaleK, N>;
     using Acc = TileAcc<float, M, N, M, N>;
 
     MatA a_mat;
@@ -1994,9 +1994,9 @@ extern "C" __aicore__ __attribute__((always_inline)) void kernel_entry(__gm__ in
     TASSIGN(a_tile, 0x0);
     TASSIGN(b_tile, 0x0);
     TASSIGN(c_tile, 0x0);
-    TASSIGN(a_scale_tile, addr);
-    addr += LeftScale::Numel * sizeof(typename LeftScale::DType);
-    TASSIGN(b_scale_tile, addr);
+    // Both scale tiles have dedicated L0 regions.
+    TASSIGN(a_scale_tile, 0x0);
+    TASSIGN(b_scale_tile, 0x0);
 
     GlobalC global_c(output);
     for (int k0 = 0; k0 < K; k0 += TileK) {{

@@ -1032,11 +1032,12 @@ class W5ClusterTopologyTest(unittest.TestCase):
             source,
         )
 
-        infer_source = self.infer_source.read_text(encoding="utf-8")
+        rank_io = self.infer_source.parents[2] / "libs/lingqu_shmem_pto/w5_managed_rank_io.c"
+        rank_io_source = rank_io.read_text(encoding="utf-8")
         self.assertIn("reference_hash = w5_managed_identity_hash(reference_key)",
-                      infer_source)
+                      rank_io_source)
         self.assertIn("allocation_hash = w5_managed_identity_hash(allocation_key)",
-                      infer_source)
+                      rank_io_source)
 
     def test_managed_llm_link_check_matches_production_sources(self):
         source = self.initramfs_builder.read_text(encoding="utf-8")
