@@ -163,6 +163,7 @@ MEM_SERVICE_PROVIDER_OBMM_SRC="$MEM_SERVICE_ROOT/components/mem_service/provider
 MEM_SERVICE_OBMM_PROVIDER_CONFORMANCE_SRC="$MEM_SERVICE_ROOT/tests/mem_service_obmm_provider_conformance.c"
 MEM_SERVICE_OBMM_PROVIDER_CONFORMANCE_BIN="$OUT_DIR/linqu_mem_service_obmm_provider_conformance"
 MEM_SERVICE_OBMM_WORKER_SRC="$MEM_SERVICE_ROOT/components/mem_service/providers/mem_service_provider_obmm_worker.c"
+MEM_SERVICE_OBMM_ACTIVATION_SRC="$MEM_SERVICE_ROOT/components/mem_service/providers/mem_service_provider_obmm_activation.c"
 MEM_SERVICE_OBMM_CLI_SRC="$MEM_SERVICE_ROOT/components/mem_service/providers/mem_service_provider_obmm_cli.c"
 MEM_SERVICE_OBMM_WORKER_BIN="$OUT_DIR/linqu_mem_service_provider_obmm"
 MEM_SERVICE_DAEMON_SRC="$MEM_SERVICE_ROOT/components/mem_service/mem_service_daemon.c"
@@ -380,6 +381,8 @@ current_initramfs_signature() {
   write_signature_line "mem_service_provider_obmm_src" "$MEM_SERVICE_PROVIDER_OBMM_SRC"
   write_signature_line "mem_service_obmm_provider_conformance_src" "$MEM_SERVICE_OBMM_PROVIDER_CONFORMANCE_SRC"
   write_signature_line "mem_service_obmm_worker_src" "$MEM_SERVICE_OBMM_WORKER_SRC"
+  write_signature_line "mem_service_obmm_activation_src" "$MEM_SERVICE_OBMM_ACTIVATION_SRC"
+  write_signature_line "mem_service_obmm_activation_header" "${MEM_SERVICE_OBMM_ACTIVATION_SRC%.c}.h"
   write_signature_line "mem_service_obmm_cli_src" "$MEM_SERVICE_OBMM_CLI_SRC"
   write_signature_line "mem_service_daemon_src" "$MEM_SERVICE_DAEMON_SRC"
   write_signature_line "mem_service_replay_history_src" "$MEM_SERVICE_REPLAY_HISTORY_SRC"
@@ -836,7 +839,7 @@ mkdir -p "$OBMM_ASYNC_COROUTINE_BUILD_DIR"
 "$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra -Werror \
   -DMEM_SERVICE_OBMM_MANAGED_WORKER -I"$MEM_SERVICE_ROOT" -I"$GVA_MANAGER_LIB_DIR" \
   ${=LIBOBMM_CFLAGS} "$MEM_SERVICE_OBMM_CLI_SRC" "$MEM_SERVICE_OBMM_WORKER_SRC" \
-  "$MEM_SERVICE_PROVIDER_OBMM_SRC" "$MEM_SERVICE_PROVIDER_SRC" \
+  "$MEM_SERVICE_OBMM_ACTIVATION_SRC" "$MEM_SERVICE_PROVIDER_OBMM_SRC" "$MEM_SERVICE_PROVIDER_SRC" \
   "$MEM_SERVICE_CLIENT_SRC" "$MEM_SERVICE_WIRE_CLIENT_SRC" \
   "$GVA_MANAGER_LIB_DIR/gva_manager.c" ${=LIBOBMM_SRCS} ${=LIBOBMM_LDLIBS} \
   -o "$MEM_SERVICE_OBMM_WORKER_BIN"

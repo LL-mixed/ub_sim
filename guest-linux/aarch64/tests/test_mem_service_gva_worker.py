@@ -76,6 +76,7 @@ class MemServiceGvaWorkerTest(unittest.TestCase):
             sources = [
                 PROVIDERS / "mem_service_provider_obmm_cli.c",
                 PROVIDERS / "mem_service_provider_obmm_worker.c",
+                PROVIDERS / "mem_service_provider_obmm_activation.c",
                 PROVIDERS / "mem_service_provider_obmm.c",
                 COMPONENT / "mem_service_provider.c",
                 COMPONENT / "mem_service_client.c",
