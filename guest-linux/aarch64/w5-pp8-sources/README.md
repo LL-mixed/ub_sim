@@ -8,7 +8,7 @@ revisions and patch checksums in `out/w5-pypto-pp8/workspace/.runtime-ready.json
 | Patch | Public base | Change |
 | --- | --- | --- |
 | `qemu.patch` | LL-mixed/qemu at `f2ef54f454` | Arm KVM support for simulated UB memory access |
-| `simpler-a2a3sim-tensor-wait.patch` | The runtime pinned by `vendor/w5-pypto` | A 600-second tensor wait for CPU simulation and 15 seconds on hardware |
+| `simpler-a2a3sim-tensor-wait.patch` | The runtime pinned by `vendor/pypto` | A 600-second tensor wait for CPU simulation and 15 seconds on hardware |
 
 The Simpler patch targets the Ascend
 software stack and retain their upstream notices. See

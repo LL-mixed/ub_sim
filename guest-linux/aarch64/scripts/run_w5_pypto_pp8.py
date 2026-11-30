@@ -17,7 +17,7 @@ import sys
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parents[2]
 SERVING = "vendor/pypto-serving"
-PYPTO = "vendor/w5-pypto"
+PYPTO = "vendor/pypto"
 ISA = "vendor/pto-isa"
 QEMU = "vendor/qemu_8.2.0_ub"
 RUNTIME_IMAGE = (

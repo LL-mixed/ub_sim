@@ -14,6 +14,15 @@ SPEC.loader.exec_module(demo)
 
 
 class W5PyPtoPP8Test(unittest.TestCase):
+    def test_uses_the_shared_pypto_submodule(self):
+        pypto_url_keys = demo.git(
+            demo.ROOT, "config", "--file", ".gitmodules", "--name-only", "--get-regexp",
+            r"^submodule\..*\.url$", r"^https://github\.com/hw-native-sys/pypto(\.git)?$",
+        )
+        self.assertEqual(pypto_url_keys, "submodule.vendor/pypto.url")
+        self.assertIn("vendor/pypto", demo.SOURCES)
+        self.assertIn("vendor/pypto/runtime", demo.NESTED)
+
     def test_requires_the_pinned_ptoas_wheel_digest(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)

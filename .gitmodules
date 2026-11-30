@@ -41,6 +41,3 @@
 	path = vendor/pypto-serving
 	url = https://github.com/LL-mixed/pypto-serving.git
 	branch = ub_sim
-[submodule "vendor/w5-pypto"]
-	path = vendor/w5-pypto
-	url = https://github.com/hw-native-sys/pypto.git
