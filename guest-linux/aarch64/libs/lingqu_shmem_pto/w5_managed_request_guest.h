@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define W5_MANAGED_RETIRE_LAG 2U
+
 typedef int (*w5_managed_request_object_key_fn)(
     char *out,
     size_t capacity,
@@ -39,9 +41,9 @@ struct w5_managed_request_cleanup;
 
 /* Retire one allocation produced by the local node after every consumer has
  * advanced beyond that step. Success means the provider has reclaimed the
- * backing and the allocation is durably RETIRED; repeating the same call is
- * idempotent. Keeping only the immediately previous decode step bounds home
- * backing and GSVA registrations for long-running requests. */
+ * backing and the allocation reached RETIRED. A known retiring generation can
+ * also be confirmed by its removal from the bounded allocation table.
+ * The rolling window bounds home backing and GSVA registrations. */
 int w5_managed_request_retire_local_step(
     const struct mem_service_client *client,
     w5_managed_request_object_key_fn object_key,
@@ -56,8 +58,10 @@ int w5_managed_request_retire_local_step(
  * as a request-scoped control-plane rendezvous: every node resolves its
  * published reference and acquires a holder without creating a data mapping.
  * The terminal node verifies the exact participant holder set and retires the
- * allocation, then every node releases its holder and retires the allocations
- * produced by its home. Execute is retryable on the same state. */
+ * allocation, then every node releases its holder and retires its trailing
+ * W5_MANAGED_RETIRE_LAG steps. Earlier steps must have completed rolling
+ * retirement at every node before this barrier. Execute is retryable on the
+ * same state. */
 int w5_managed_request_cleanup_create(
     const struct w5_managed_request_cleanup_config *config,
     struct w5_managed_request_cleanup **cleanup_out);

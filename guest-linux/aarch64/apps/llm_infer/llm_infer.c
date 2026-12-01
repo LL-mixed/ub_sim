@@ -14433,9 +14433,9 @@ decode_round_start:
             uint64_t first_request_step =
                 guest_decode_step_limit - guest_decode_steps;
 
-            if (guest_decode_step >= first_request_step + 2U) {
+            if (guest_decode_step - first_request_step >= W5_MANAGED_RETIRE_LAG) {
                 struct mem_service_client_allocation retired;
-                uint64_t retired_step = guest_decode_step - 2U;
+                uint64_t retired_step = guest_decode_step - W5_MANAGED_RETIRE_LAG;
 
                 memset(&retired, 0, sizeof(retired));
                 managed_rc = w5_managed_request_retire_local_step(

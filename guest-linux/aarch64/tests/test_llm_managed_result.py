@@ -16,6 +16,9 @@ LOGITS = 1024
 LOGITS_ENTRY = LOGITS + 64
 TOKEN_TEXT = LOGITS_ENTRY + 360
 TOKEN_TEXT_ENTRY = TOKEN_TEXT + 64
+TEXT_OUTPUT = TOKEN_TEXT_ENTRY + 64
+TEXT_BYTES = TEXT_OUTPUT + 64
+TEXT_PAYLOAD = TEXT_BYTES + 64
 MASK = (1 << 64) - 1
 
 
@@ -69,11 +72,10 @@ class Result(ctypes.Structure):
                 ("terminal_present", ctypes.c_uint64), ("terminal", Terminal)]
 
 
-def add_terminal_metadata(data, step, vocab):
-    sampled = 11
+def add_terminal_metadata(data, step, vocab, sampled=11, piece=b"tok"):
     runner_up = 12
     text_checksum = 0x4567
-    piece = int.from_bytes(b"tok", "little")
+    word0, word1 = struct.unpack("<2Q", piece[:16].ljust(16, b"\x00"))
     runner_piece = int.from_bytes(b"run", "little")
     struct.pack_into("<4Q", data, LOGITS, 0x713377346c6f6730, 1, 45, 360)
     values = {
@@ -85,15 +87,25 @@ def add_terminal_metadata(data, step, vocab):
     for offset, value in values.items():
         struct.pack_into("<Q", data, LOGITS_ENTRY + offset, value)
     candidates = [
-        (sampled, 0x3f800000, text_checksum, 3, piece, 0),
+        (sampled, 0x3f800000, text_checksum, len(piece), word0, word1),
         (runner_up, 0x3f000000, 0x5678, 3, runner_piece, 0),
     ]
     for index, candidate in enumerate(candidates):
         struct.pack_into("<6Q", data, LOGITS_ENTRY + 168 + index * 48, *candidate)
     struct.pack_into("<7Q", data, TOKEN_TEXT, 0x7133773474787430, 1, 8, 64,
-                     3, 0x6789, 2)
-    struct.pack_into("<8Q", data, TOKEN_TEXT_ENTRY, step, sampled, 0, 3,
-                     piece, 0, text_checksum, 3)
+                     len(piece), 0x6789, 2)
+    struct.pack_into("<8Q", data, TOKEN_TEXT_ENTRY, step, sampled, 0, len(piece),
+                     word0, word1, text_checksum, 3)
+
+
+def add_full_text(data, piece):
+    padded = piece + bytes((-len(piece)) % 8)
+    struct.pack_into("<8Q", data, TEXT_OUTPUT, 0x71337734746f7430, 1,
+                     len(piece), 0x1234, 0, 0, 0, 2)
+    struct.pack_into("<8Q", data, TEXT_BYTES, 0x71337734746f6230, len(piece),
+                     len(padded) // 8, len(padded),
+                     checksum(padded + struct.pack("<Q", len(piece))), 0x1234, 1, 2)
+    data[TEXT_PAYLOAD:TEXT_PAYLOAD + len(padded)] = padded
 
 
 def fixture(nodes=2, node=0, layers=28, kv=b"previous-kv", terminal=False,
@@ -327,6 +339,35 @@ class ManagedResultTest(unittest.TestCase):
         sampled = bytearray(data)
         struct.pack_into("<Q", sampled, LOGITS_ENTRY + 168 + 24, 17)
         self.assertNotEqual(self.call(sampled, identity)[0], 0)
+
+    def test_terminal_range_accepts_reported_long_sampled_token(self):
+        data, identity = fixture(nodes=8, node=7, layers=40, terminal=True, step=12)
+        piece = "Ġtelecommunications".encode()
+        add_terminal_metadata(data, identity.step, identity.vocab, 61766, piece)
+        add_full_text(data, piece)
+
+        rc, result = self.call(data, identity)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(result.terminal.sampled_token, 61766)
+        self.assertEqual(result.terminal.piece_bytes, 20)
+        self.assertEqual(result.token_view.bytes, 64)
+
+    def test_terminal_range_requires_intact_full_text_for_long_token(self):
+        data, identity = fixture(nodes=8, node=7, layers=40, terminal=True, step=12)
+        piece = "Ġtelecommunications".encode()
+        add_terminal_metadata(data, identity.step, identity.vocab, 61766, piece)
+        add_full_text(data, piece)
+        for offset in (TEXT_OUTPUT, TEXT_BYTES, TEXT_BYTES + 16, TEXT_BYTES + 24,
+                       TEXT_BYTES + 32, TEXT_PAYLOAD + 17, TOKEN_TEXT_ENTRY + 16):
+            broken = bytearray(data)
+            broken[offset] ^= 1
+            with self.subTest(offset=offset):
+                self.assertNotEqual(self.call(broken, identity)[0], 0)
+
+        wrong_preview = b"x" + piece[1:]
+        add_full_text(data, wrong_preview)
+        self.assertNotEqual(self.call(data, identity)[0], 0)
 
     def test_terminal_range_rejects_inconsistent_logits_and_token_text(self):
         data, identity = fixture(terminal=True, step=4)

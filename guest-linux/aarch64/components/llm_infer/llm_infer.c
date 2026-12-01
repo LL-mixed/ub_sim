@@ -45,7 +45,54 @@ static uint64_t result_checksum(const unsigned char *bytes, size_t length,
 #define LLM_INFER_TOKEN_TEXT_HEADER_BYTES 64u
 #define LLM_INFER_TOKEN_TEXT_ENTRY_WORDS 8u
 #define LLM_INFER_TOKEN_TEXT_ENTRY_BYTES (LLM_INFER_TOKEN_TEXT_ENTRY_WORDS * 8u)
+#define LLM_INFER_TEXT_OUTPUT_MARKER UINT64_C(0x71337734746f7430)
+#define LLM_INFER_TEXT_BYTES_MARKER UINT64_C(0x71337734746f6230)
+#define LLM_INFER_TEXT_HEADER_BYTES 64u
+#define LLM_INFER_PIECE_PREVIEW_BYTES 16u
 #define LLM_INFER_MAX_LOGITS_ENTRIES 16u
+
+static bool llm_infer_check_full_terminal_text(const unsigned char *summary,
+    size_t available, const unsigned char *pieces, uint64_t count, uint64_t length)
+{
+    const size_t headers = 2 * LLM_INFER_TEXT_HEADER_BYTES;
+    if (available < headers || result_word(summary) != LLM_INFER_TEXT_OUTPUT_MARKER ||
+        result_word(summary + 8) != count || result_word(summary + 16) != length)
+        return false;
+
+    const unsigned char *table = summary + LLM_INFER_TEXT_HEADER_BYTES;
+    uint64_t padded = result_word(table + 24);
+    if (result_word(table) != LLM_INFER_TEXT_BYTES_MARKER ||
+        result_word(table + 8) != length || padded > available - headers ||
+        padded < length || padded - length > 7 || padded % 8 ||
+        result_word(table + 16) != padded / 8 ||
+        result_word(table + 40) != result_word(summary + 24) ||
+        result_word(table + 48) != count ||
+        result_word(table + 56) != result_word(summary + 56))
+        return false;
+
+    const unsigned char *payload = summary + headers;
+    for (size_t i = (size_t)length; i < (size_t)padded; ++i)
+        if (payload[i]) return false;
+    /* The producer hashes the padded text followed by its little-endian length. */
+    uint64_t checksum = result_checksum(payload, (size_t)padded, true);
+    for (unsigned i = 0; i < 8; ++i) {
+        checksum ^= ((length >> (8 * i)) & 0xff) | ((padded + i) << 8);
+        checksum *= UINT64_C(1099511628211);
+    }
+    if (checksum != result_word(table + 32)) return false;
+
+    size_t offset = 0;
+    for (uint64_t index = 0; index < count; ++index) {
+        const unsigned char *piece = pieces + index * LLM_INFER_TOKEN_TEXT_ENTRY_BYTES;
+        size_t bytes = (size_t)result_word(piece + 24);
+        size_t preview = bytes < LLM_INFER_PIECE_PREVIEW_BYTES ?
+            bytes : LLM_INFER_PIECE_PREVIEW_BYTES;
+        if (result_word(piece + 16) != offset || memcmp(payload + offset, piece + 32, preview))
+            return false;
+        offset += bytes;
+    }
+    return true;
+}
 
 static int llm_infer_decode_terminal_result(const unsigned char *bytes,
     size_t metadata_end, const struct llm_infer_range_identity *expected,
@@ -87,6 +134,7 @@ static int llm_infer_decode_terminal_result(const unsigned char *bytes,
         if (token_bytes > metadata_end - token_base) continue;
         uint64_t total_piece_bytes = 0;
         bool valid = true;
+        bool needs_full_text = false;
         for (uint64_t index = 0; index < count && valid; ++index) {
             const unsigned char *entry = bytes + header +
                 LLM_INFER_LOGITS_HEADER_BYTES + (size_t)index * LLM_INFER_LOGITS_ENTRY_BYTES;
@@ -106,30 +154,27 @@ static int llm_infer_decode_terminal_result(const unsigned char *bytes,
                 !result_word(entry + 112) || !candidate_count ||
                 candidate_count > LLM_INFER_TERMINAL_CANDIDATES ||
                 result_word(text) != expected->step || result_word(text + 8) != sampled ||
-                !piece_bytes || piece_bytes > 16 ||
+                !piece_bytes ||
                 result_word(text + 48) != text_checksum ||
                 total_piece_bytes > UINT64_MAX - piece_bytes) {
                 valid = false;
                 break;
             }
             total_piece_bytes += piece_bytes;
+            needs_full_text |= piece_bytes > LLM_INFER_PIECE_PREVIEW_BYTES;
             for (uint64_t candidate = 0; candidate < candidate_count; ++candidate) {
                 const unsigned char *item = entry + 168 +
                     (size_t)candidate * 48;
                 uint64_t token = result_word(item);
                 uint64_t item_piece_bytes = result_word(item + 24);
-                /* Candidate words are a 16-byte preview. Their length and
-                 * checksum still describe the full tokenizer piece, which
-                 * may be empty or longer than the preview. The separately
-                 * published sampled-token record must remain fully
-                 * representable and byte-for-byte identical. */
+                /* The sampled record must agree with the candidate preview,
+                 * length, and checksum. Long pieces are verified below. */
                 if (token >= expected->vocab_size || !result_word(item + 16)) {
                     valid = false;
                     break;
                 }
                 if (token == sampled) {
                     if (sampled_candidate || result_word(item + 16) != text_checksum ||
-                        !item_piece_bytes || item_piece_bytes > 16 ||
                         item_piece_bytes != piece_bytes ||
                         result_word(item + 32) != result_word(text + 32) ||
                         result_word(item + 40) != result_word(text + 40)) {
@@ -143,8 +188,12 @@ static int llm_infer_decode_terminal_result(const unsigned char *bytes,
         }
         if (!valid || result_word(bytes + token_header + 32) != total_piece_bytes)
             continue;
+        size_t token_end = token_base + token_bytes;
+        if (needs_full_text && !llm_infer_check_full_terminal_text(bytes + token_end,
+                metadata_end - token_end, bytes + token_base, count, total_piece_bytes))
+            continue;
         if (++matches != 1) return -EPROTO;
-        size_t terminal_bytes = token_base + token_bytes - header;
+        size_t terminal_bytes = token_end - header;
         const unsigned char *entry = bytes + header + LLM_INFER_LOGITS_HEADER_BYTES;
         const unsigned char *text = bytes + token_base;
         decoded.step = result_word(entry + 72);

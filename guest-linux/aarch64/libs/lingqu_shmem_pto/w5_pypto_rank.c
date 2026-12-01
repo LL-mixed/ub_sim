@@ -328,11 +328,11 @@ out:
     free(output.payload);
     int close_rc = close_round(rank);
     if (!rc) rc = close_rc;
-    if (!rc && step >= 2) {
+    if (!rc && step >= W5_MANAGED_RETIRE_LAG) {
         struct mem_service_client_allocation retired;
         rc = w5_managed_request_retire_local_step(w5_managed_runtime_client(rank->runtime),
-            llm_infer_managed_object_key, rank->run, rank->request, rank->node, step - 2,
-            rank->timeout_ms, &retired);
+            llm_infer_managed_object_key, rank->run, rank->request, rank->node,
+            step - W5_MANAGED_RETIRE_LAG, rank->timeout_ms, &retired);
     }
     if (!rc) {
         ++rank->next_step;

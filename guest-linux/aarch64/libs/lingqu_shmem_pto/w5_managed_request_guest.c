@@ -29,6 +29,7 @@ struct w5_managed_request_cleanup {
     struct w5_managed_request_cleanup_result result;
     char final_key[MEM_SERVICE_CLIENT_ALLOCATION_KEY_LEN];
     char final_reference_key[MEM_SERVICE_CLIENT_ALLOCATION_KEY_LEN];
+    uint64_t first_pending_step;
     bool final_holder_owned;
     enum cleanup_phase phase;
 };
@@ -128,8 +129,23 @@ int w5_managed_request_retire_local_step(
     do {
         rc = mem_service_client_inspect_allocation(client, key, &allocation,
                                                    &status);
-        if (rc)
-            return rc;
+        if (rc) {
+            if (status != MEM_SERVICE_WIRE_STATUS_NOT_FOUND || !generation) {
+                fprintf(stderr, "[w5_managed_request] stage=rolling-retire-inspect"
+                        " step=%" PRIu64 " generation=%" PRIu64 " status=%u rc=%d\n",
+                        step, generation, (unsigned)status, rc);
+                return rc;
+            }
+            /* The service recycles only RETIRED slots. A previous loop
+             * iteration already observed this exact generation retiring. */
+            memset(allocation_out, 0, sizeof(*allocation_out));
+            strcpy(allocation_out->key, key);
+            strcpy(allocation_out->state, "retired");
+            allocation_out->generation = generation;
+            printf("[w5_managed_request] stage=rolling-retire-slot-recycled"
+                   " step=%" PRIu64 " generation=%" PRIu64 "\n", step, generation);
+            return 0;
+        }
         if (!generation)
             generation = allocation.generation;
         if (!generation || allocation.generation != generation)
@@ -148,8 +164,12 @@ int w5_managed_request_retire_local_step(
                 return -ENAMETOOLONG;
             rc = mem_service_client_retire_object(client, key, operation,
                 true, generation, &allocation, &status);
-            if (rc)
+            if (rc) {
+                fprintf(stderr, "[w5_managed_request] stage=rolling-retire-request"
+                        " step=%" PRIu64 " generation=%" PRIu64 " status=%u rc=%d\n",
+                        step, generation, (unsigned)status, rc);
                 return rc;
+            }
             if (allocation.generation != generation)
                 return -ESTALE;
         }
@@ -390,7 +410,7 @@ static int request_local_retire(struct w5_managed_request_cleanup *cleanup)
     enum mem_service_wire_status status = MEM_SERVICE_WIRE_STATUS_INTERNAL;
     uint64_t end = cleanup->config.first_step + cleanup->config.step_count;
 
-    for (uint64_t step = cleanup->config.first_step; step < end; ++step) {
+    for (uint64_t step = cleanup->first_pending_step; step < end; ++step) {
         struct mem_service_client_allocation allocation;
         char key[MEM_SERVICE_CLIENT_ALLOCATION_KEY_LEN];
         char operation[48];
@@ -438,7 +458,7 @@ static int wait_all_retired(struct w5_managed_request_cleanup *cleanup)
         bool complete = true;
 
         for (uint32_t node = 0; node < cleanup->config.node_count; ++node) {
-            for (uint64_t step = cleanup->config.first_step; step < end; ++step) {
+            for (uint64_t step = cleanup->first_pending_step; step < end; ++step) {
                 struct mem_service_client_allocation allocation;
                 char key[MEM_SERVICE_CLIENT_ALLOCATION_KEY_LEN];
                 int rc = object_key(cleanup, node, step, key, sizeof(key));
@@ -510,6 +530,8 @@ int w5_managed_request_cleanup_create(
     if (!cleanup)
         return -ENOMEM;
     cleanup->config = *config;
+    cleanup->first_pending_step = config->step_count > W5_MANAGED_RETIRE_LAG ?
+        final_step + 1U - W5_MANAGED_RETIRE_LAG : config->first_step;
     rc = config->object_key(cleanup->final_key, sizeof(cleanup->final_key),
         config->run, config->request, config->node_count - 1U, final_step);
     if (rc) {

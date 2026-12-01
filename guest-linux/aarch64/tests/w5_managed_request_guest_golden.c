@@ -7,11 +7,12 @@
 #include <string.h>
 
 #define TEST_NODES 3u
-#define TEST_STEPS 2u
+#define TEST_STEPS 4u
 
 static const uint64_t test_run = UINT64_C(0x11);
 static const uint64_t test_request = UINT64_C(0x22);
 static const uint64_t first_step = 4;
+static const uint64_t final_step = 4 + TEST_STEPS - 1U;
 static char states[TEST_NODES][TEST_STEPS][16];
 static unsigned final_resolves;
 static unsigned final_acquires;
@@ -66,7 +67,7 @@ static void fill_allocation(struct mem_service_client_allocation *allocation,
     allocation->provider_backed = true;
     allocation->size_bytes = 65536;
     allocation->address_len = 65536;
-    if (node == TEST_NODES - 1U && step == first_step + TEST_STEPS - 1U &&
+    if (node == TEST_NODES - 1U && step == final_step &&
         strcmp(allocation->state, "active") == 0) {
         allocation->holder_count = TEST_NODES;
         for (uint32_t holder = 0; holder < TEST_NODES; ++holder) {
@@ -169,7 +170,7 @@ int mem_service_client_release_object(
 
     assert(client && key && idempotency_key && session_id && allocation_out);
     parse_key(key, &node, &step);
-    assert(node == TEST_NODES - 1U && step == first_step + TEST_STEPS - 1U);
+    assert(node == TEST_NODES - 1U && step == final_step);
     assert(strncmp(idempotency_key, "mfl-00000002-", 13) == 0);
     assert(strcmp(session_id, "managed-final-00000002") == 0);
     assert(has_expected_generation);
@@ -193,9 +194,18 @@ int mem_service_client_inspect_allocation(
 
     (void)client;
     parse_key(key, &node, &step);
-    if (node == TEST_NODES - 1U && step == first_step &&
-        strcmp(states[node][step - first_step], "retiring") == 0)
-        strcpy(states[node][step - first_step], "retired");
+    char *state = states[node][step - first_step];
+    if (node == TEST_NODES - 1U && step < final_step &&
+        strcmp(state, "retiring") == 0) {
+        if (step == first_step + 1U)
+            state[0] = '\0'; /* The service recycled the retired slot. */
+        else
+            strcpy(state, "retired");
+    }
+    if (!state[0]) {
+        *status_out = MEM_SERVICE_WIRE_STATUS_NOT_FOUND;
+        return 1;
+    }
     fill_allocation(allocation_out, key);
     *status_out = MEM_SERVICE_WIRE_STATUS_OK;
     return 0;
@@ -221,11 +231,11 @@ int mem_service_client_retire_object(
     assert(node == TEST_NODES - 1U);
     assert(strcmp(states[node][step - first_step], "active") == 0);
     if (strncmp(idempotency_key, "wrr-", 4) == 0) {
-        assert(step == first_step);
+        assert(step < first_step + 2U);
         strcpy(states[node][step - first_step], "retiring");
         ++rolling_retires;
     } else {
-        assert(step == first_step + TEST_STEPS - 1U);
+        assert(step >= first_step + 2U);
         strcpy(states[node][step - first_step], "retiring");
     }
     fill_allocation(allocation_out, key);
@@ -283,19 +293,30 @@ int main(void)
         test_run, test_request, TEST_NODES - 1U, first_step, 1000,
         &rolled) == 0);
     assert(strcmp(rolled.state, "retired") == 0 && rolling_retires == 1);
+    assert(w5_managed_request_retire_local_step(&client, test_object_key,
+        test_run, test_request, TEST_NODES - 1U, first_step + 1U, 1000,
+        &rolled) == 0);
+    assert(strcmp(rolled.state, "retired") == 0);
+    assert(rolled.generation == generation_for(TEST_NODES - 1U,
+                                                first_step + 1U));
+    assert(!rolled.address && !rolled.address_len && !rolled.provider_backed);
+    assert(w5_managed_request_retire_local_step(&client, test_object_key,
+        test_run, test_request, TEST_NODES - 1U, first_step + 1U, 1000,
+        &rolled) != 0); /* A missing key before any observation proves nothing. */
+    states[0][0][0] = '\0';
     memset(&result, 0, sizeof(result));
     assert(w5_managed_request_cleanup_create(&config, &cleanup) == 0);
     assert(cleanup);
     assert(w5_managed_request_cleanup_execute(cleanup, &result) == 0);
     assert(result.allocation_count == TEST_NODES * TEST_STEPS);
     assert(result.final_generation == generation_for(
-        TEST_NODES - 1U, first_step + TEST_STEPS - 1U));
+        TEST_NODES - 1U, final_step));
     assert(result.stats.backing_registered == TEST_NODES);
     assert(w5_managed_request_cleanup_destroy(&cleanup) == 0 && !cleanup);
     assert(final_resolves == 1 && final_acquires == 1 && final_releases == 1 &&
-           retires == TEST_STEPS && rolling_retires == 1);
-    puts("w5_managed_request_guest=pass rolling_retire=1 terminal_barrier=1 "
-         "holder_only_barrier=1 local_retire=2 request_retired=6 "
+           retires == TEST_STEPS && rolling_retires == 2);
+    puts("w5_managed_request_guest=pass rolling_retire=2 terminal_barrier=1 "
+         "holder_only_barrier=1 local_retire=2 request_retired=12 "
          "resource_baseline=1");
     return 0;
 }
