@@ -21,13 +21,14 @@ static int qwen3_geometry(
     if (!geometry || geometry->first >= geometry->end ||
         geometry->end > geometry->layers || geometry->layers > 128 ||
         !geometry->tokens ||
-        (uint64_t)geometry->past + geometry->tokens > 4096 ||
-        !geometry->hidden || geometry->hidden > 4096 ||
-        !geometry->intermediate || geometry->intermediate > 4096 ||
+        (uint64_t)geometry->past + geometry->tokens > QWEN3_PTO_TILE_ROW_LIMIT ||
+        !geometry->hidden || geometry->hidden > QWEN3_PTO_MODEL_ROW_LIMIT ||
+        !geometry->intermediate || geometry->intermediate > QWEN3_PTO_MODEL_ROW_LIMIT ||
         !geometry->query_heads || !geometry->kv_heads ||
         geometry->query_heads % geometry->kv_heads ||
-        !geometry->head_dim || geometry->head_dim % 2 ||
-        (uint64_t)geometry->query_heads * geometry->head_dim > 4096 ||
+        !geometry->head_dim || geometry->head_dim > QWEN3_PTO_TILE_ROW_LIMIT ||
+        geometry->head_dim % 2 ||
+        (uint64_t)geometry->query_heads * geometry->head_dim > QWEN3_PTO_MODEL_ROW_LIMIT ||
         !geometry->vocab || geometry->vocab > (1u << 24))
         return -EINVAL;
     memcpy(&scale, &geometry->scale_bits, sizeof(scale));

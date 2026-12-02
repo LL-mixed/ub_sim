@@ -8,7 +8,7 @@ source "$SCRIPT_DIR/w5_model_timeout_common.sh"
 
 usage() {
   cat >&2 <<'USAGE'
-usage: run_w5_cluster_config.sh [--print-env] [--readiness-only] [--validate-only] [--managed-serving|--legacy-serving] [--model-io bulk|direct] [--numerical-trace] [--serve-queue] [--serve-requests FILE] [--nodea-ingress] [--gsva-kv] [--require-prefix-cache] [--no-memory-reuse] [--post-run-prune] [--post-run-health] [--keep-latest N] [--nodes 2|3|4|8] [--steps N] [--model PATH] [--open-euler-disk-image PATH] [--requests FILE] [--flash-payload-dir DIR] config.env
+usage: run_w5_cluster_config.sh [--print-env] [--readiness-only] [--validate-only] [--managed-serving|--legacy-serving] [--model-io bulk|direct] [--kv-workspace shared|local] [--hidden-input direct|copy] [--numerical-trace] [--serve-queue] [--serve-requests FILE] [--nodea-ingress] [--gsva-kv] [--require-prefix-cache] [--no-memory-reuse] [--post-run-prune] [--post-run-health] [--keep-latest N] [--nodes 2|3|4|8] [--steps N] [--model PATH] [--open-euler-disk-image PATH] [--requests FILE] [--flash-payload-dir DIR] config.env
 
 Loads a W5 inference cluster env file and then runs the stable W5 cluster
 entrypoint. This keeps approval prefixes stable: callers execute this script,
@@ -21,6 +21,12 @@ Managed serving is the default. Qwen3-0.6B and DeepSeek V4 Flash decode use
 W6 direct model-kernel PTO TLOAD/TSTORE by default. --model-io bulk selects the
 W5 callable 4 comparison path. Use --legacy-serving only for an explicit
 legacy regression.
+
+--kv-workspace local makes the managed Qwen direct kernel reuse per-layer K/V
+in local memory, then publish it to the shared allocation. The default is shared.
+
+--hidden-input copy makes the managed Qwen direct kernel read each incoming
+hidden view into local memory with one provider read. The default is direct.
 
 --numerical-trace records full terminal logits for Qwen and DeepSeek under a
 run-scoped out/ directory for oracle comparison. Qwen also records per-layer
@@ -40,6 +46,7 @@ SERVE_QUEUE=0
 MANAGED_SERVING_OVERRIDE=0
 LEGACY_SERVING_OVERRIDE=0
 MODEL_IO_OVERRIDE=""
+unset KV_WORKSPACE_OVERRIDE HIDDEN_INPUT_OVERRIDE
 NUMERICAL_TRACE_OVERRIDE=0
 CONFIG_PATH=""
 STEPS_OVERRIDE=""
@@ -97,6 +104,30 @@ while (( $# > 0 )); do
       ;;
     --model-io=*)
       MODEL_IO_OVERRIDE="${1#--model-io=}"
+      shift
+      ;;
+    --kv-workspace)
+      if (( $# < 2 )); then
+        echo "--kv-workspace requires shared or local" >&2
+        exit 2
+      fi
+      KV_WORKSPACE_OVERRIDE="$2"
+      shift 2
+      ;;
+    --kv-workspace=*)
+      KV_WORKSPACE_OVERRIDE="${1#--kv-workspace=}"
+      shift
+      ;;
+    --hidden-input)
+      if (( $# < 2 )); then
+        echo "--hidden-input requires direct or copy" >&2
+        exit 2
+      fi
+      HIDDEN_INPUT_OVERRIDE="$2"
+      shift 2
+      ;;
+    --hidden-input=*)
+      HIDDEN_INPUT_OVERRIDE="${1#--hidden-input=}"
       shift
       ;;
     --serve-requests)
@@ -458,6 +489,46 @@ case "$SIM_W5_MODEL_IO" in
     ;;
 esac
 
+export SIM_QWEN3_PTO_KV_WORKSPACE="${KV_WORKSPACE_OVERRIDE-${SIM_QWEN3_PTO_KV_WORKSPACE-shared}}"
+case "$SIM_QWEN3_PTO_KV_WORKSPACE" in
+  shared)
+    ;;
+  local)
+    case "$SIM_W5_MODEL_IO:${SIM_UAPI_W5_PROFILE:-qwen3_0_6b_decode}" in
+      direct:qwen3_0_6b_decode|direct:qwen3_14b_decode)
+        ;;
+      *)
+        echo "local KV workspace requires managed Qwen direct model I/O" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    echo "--kv-workspace requires shared or local" >&2
+    exit 2
+    ;;
+esac
+
+export SIM_QWEN3_PTO_HIDDEN_INPUT="${HIDDEN_INPUT_OVERRIDE-${SIM_QWEN3_PTO_HIDDEN_INPUT-direct}}"
+case "$SIM_QWEN3_PTO_HIDDEN_INPUT" in
+  direct)
+    ;;
+  copy)
+    case "$SIM_W5_MODEL_IO:${SIM_UAPI_W5_PROFILE:-qwen3_0_6b_decode}" in
+      direct:qwen3_0_6b_decode|direct:qwen3_14b_decode)
+        ;;
+      *)
+        echo "copied hidden input requires managed Qwen direct model I/O" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    echo "--hidden-input requires direct or copy" >&2
+    exit 2
+    ;;
+esac
+
 if bool_enabled "$SIM_W5_MANAGED_SERVING"; then
   case "${SIM_UAPI_W5_PROFILE:-qwen3_0_6b_decode}" in
     qwen3_0_6b_engram_decode|qwen3_14b_engram_decode)
@@ -745,6 +816,12 @@ print_w5_effective_env() {
   print_env_value SIM_W5_MEMORY_SERVICE_BOOTSTRAPPED "${SIM_W5_MEMORY_SERVICE_BOOTSTRAPPED:-0}"
   print_env_value SIM_W5_MANAGED_SERVING "${SIM_W5_MANAGED_SERVING:-0}"
   print_env_value SIM_W5_MODEL_IO "${SIM_W5_MODEL_IO:-bulk}"
+  case "$SIM_W5_MODEL_IO:${SIM_UAPI_W5_PROFILE:-qwen3_0_6b_decode}" in
+    direct:qwen3_0_6b_decode|direct:qwen3_14b_decode)
+      print_env_value SIM_QWEN3_PTO_KV_WORKSPACE "$SIM_QWEN3_PTO_KV_WORKSPACE"
+      print_env_value SIM_QWEN3_PTO_HIDDEN_INPUT "$SIM_QWEN3_PTO_HIDDEN_INPUT"
+      ;;
+  esac
   print_env_value SIM_LINGQU_SHMEM_PTO_ENABLE "${SIM_LINGQU_SHMEM_PTO_ENABLE:-0}"
   print_env_value SIM_W5_QWEN3_PTO "${SIM_W5_QWEN3_PTO:-0}"
   print_env_value SIM_W5_PTO_UB_GM_PROBE "${SIM_W5_PTO_UB_GM_PROBE:-0}"

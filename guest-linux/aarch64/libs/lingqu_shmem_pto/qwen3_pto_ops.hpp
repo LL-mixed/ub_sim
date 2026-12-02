@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -15,7 +17,8 @@
 namespace lingqu::qwen3_pto {
 
 constexpr uint32_t kRowCapacity = 4096;
-enum class DType : uint32_t { F32 = 0, F16 = 1 };
+constexpr uint32_t kModelRowLimit = 32768;
+enum class DType : uint32_t { F32 = 0, F16 = 1, BF16 = 2 };
 enum class Operation : uint32_t {
     Copy = 1, RmsNorm = 2, Linear = 3, Rope = 4,
     Attention = 5, Residual = 6, SwiGlu = 7, Softmax = 8,
@@ -41,7 +44,7 @@ struct View {
 
     void validate() const {
         if (!address || !rows || !cols || !row_stride || !col_stride ||
-            (dtype != DType::F32 && dtype != DType::F16)) {
+            (dtype != DType::F32 && dtype != DType::F16 && dtype != DType::BF16)) {
             throw std::invalid_argument("qwen3_pto_invalid_view");
         }
         const uint64_t last = uint64_t(rows - 1) * row_stride +
@@ -66,6 +69,8 @@ using Row = pto::Tile<pto::TileType::Vec, float, 1, kRowCapacity,
                       pto::BLayout::RowMajor, 1, pto::DYNAMIC>;
 using HalfRow = pto::Tile<pto::TileType::Vec, half, 1, kRowCapacity,
                           pto::BLayout::RowMajor, 1, pto::DYNAMIC>;
+using BFloatBitsRow = pto::Tile<pto::TileType::Vec, uint16_t, 1, kRowCapacity,
+                                pto::BLayout::RowMajor, 1, pto::DYNAMIC>;
 using Reduction = pto::Tile<pto::TileType::Vec, float, 1, 8,
                             pto::BLayout::RowMajor, 1, 1>;
 using RowShape = pto::Shape<1, 1, 1, 1, pto::DYNAMIC>;
@@ -86,23 +91,44 @@ inline GlobalRow<T> global_row(uintptr_t address, uint32_t cols, uint32_t stride
                         RowStride(extent, extent, extent, extent, stride));
 }
 
-inline void load(Row &tile, const View &view, uint32_t row, uint32_t col = 0) {
+struct TileLoadTiming {
+    uint64_t calls = 0, ns = 0;
+};
+
+inline void load(Row &tile, const View &view, uint32_t row, uint32_t col = 0,
+                 TileLoadTiming *timing = nullptr) {
     const uint32_t count = tile.GetValidCol();
     require(count <= view.cols && col <= view.cols - count);
     if (view.dtype == DType::F32) {
         auto gm = global_row<float>(view.at(row, col), count, view.col_stride);
         pto::TLOAD(tile, gm);
-    } else {
+    } else if (view.dtype == DType::F16) {
         HalfRow half_tile(count);
         auto gm = global_row<half>(view.at(row, col), count, view.col_stride);
+        using Clock = std::chrono::steady_clock;
+        const auto started = timing ? Clock::now() : Clock::time_point{};
         pto::TLOAD(half_tile, gm);
+        if (timing) {
+            timing->ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - started).count();
+            ++timing->calls;
+        }
         pto::TCVT(tile, half_tile, pto::RoundMode::CAST_NONE);
+    } else {
+        // BF16 checkpoint words widen exactly to FP32 on the CPU simulator,
+        // including toolchains whose PTO BF16 type aliases FP16.
+        BFloatBitsRow bits(count);
+        auto gm = global_row<uint16_t>(view.at(row, col), count, view.col_stride);
+        pto::TLOAD(bits, gm);
+        std::transform(bits.data(), bits.data() + count, tile.data(), [](uint16_t word) {
+            return std::bit_cast<float>(uint32_t(word) << 16);
+        });
     }
 }
 
 inline void store(const View &view, uint32_t row, Row &tile, uint32_t col = 0) {
     const uint32_t count = tile.GetValidCol();
-    require(count <= view.cols && col <= view.cols - count);
+    require(count <= view.cols && col <= view.cols - count && view.dtype != DType::BF16);
     if (view.dtype == DType::F32) {
         auto gm = global_row<float>(view.at(row, col), count, view.col_stride);
         pto::TSTORE(gm, tile);
@@ -120,6 +146,15 @@ inline void same_shape(const View &a, const View &b) {
     require(a.rows == b.rows && a.cols == b.cols);
 }
 
+inline std::vector<Row> row_tiles(uint32_t columns) {
+    require(columns && columns <= kModelRowLimit);
+    std::vector<Row> tiles;
+    tiles.reserve((columns + kRowCapacity - 1) / kRowCapacity);
+    for (uint32_t col = 0; col < columns; col += kRowCapacity)
+        tiles.emplace_back(std::min(kRowCapacity, columns - col));
+    return tiles;
+}
+
 // Embedding lookup and KV append/reuse use the same bounded row-copy path.
 inline void copy_rows(const View &src, const View &dst, uint32_t first_row = 0) {
     ++operator_counts.copy;
@@ -135,32 +170,48 @@ inline void copy_rows(const View &src, const View &dst, uint32_t first_row = 0) 
     }
 }
 
-inline void rms_norm(const View &src, const View &weight, const View &dst) {
+inline void rms_norm(const View &src, const View &weight, const View &dst,
+                     TileLoadTiming *input_timing = nullptr) {
     ++operator_counts.rms_norm;
     same_shape(src, dst);
     weight.validate();
-    require(src.cols <= kRowCapacity && weight.rows == 1 && weight.cols == src.cols);
-    Row x(src.cols), w(src.cols), square(src.cols), scratch(src.cols);
-    Reduction sum, one;
+    require(weight.rows == 1 && weight.cols == src.cols);
+    auto inputs = row_tiles(src.cols);
+    auto weights = row_tiles(src.cols);
+    Row square(kRowCapacity), scratch(kRowCapacity);
+    Reduction sum, partial, one;
     pto::TEXPANDS(one, 1.0f);
-    load(w, weight, 0);
+    for (uint32_t i = 0; i < weights.size(); ++i)
+        load(weights[i], weight, 0, i * kRowCapacity);
     for (uint32_t r = 0; r < src.rows; ++r) {
-        load(x, src, r);
-        pto::TMUL(square, x, x);
-        pto::TROWSUM(sum, square, scratch);
+        for (uint32_t i = 0; i < inputs.size(); ++i) {
+            auto &x = inputs[i];
+            load(x, src, r, i * kRowCapacity, input_timing);
+            square.SetValidCol(x.GetValidCol());
+            scratch.SetValidCol(x.GetValidCol());
+            pto::TMUL(square, x, x);
+            pto::TROWSUM(i ? partial : sum, square, scratch);
+            if (i) pto::TADD(sum, sum, partial);
+        }
         pto::TMULS(sum, sum, 1.0f / float(src.cols));
         pto::TADDS(sum, sum, 1.0e-6f);
         // Match FP32 sqrt followed by FP32 division at the W5 boundary.
         pto::TSQRT(sum, sum);
         pto::TDIV(sum, one, sum);
-        pto::TROWEXPAND(scratch, sum);
-        pto::TMUL(square, x, scratch);
-        pto::TMUL(x, square, w);
-        store(dst, r, x);
+        for (uint32_t i = 0; i < inputs.size(); ++i) {
+            auto &x = inputs[i];
+            square.SetValidCol(x.GetValidCol());
+            scratch.SetValidCol(x.GetValidCol());
+            pto::TROWEXPAND(scratch, sum);
+            pto::TMUL(square, x, scratch);
+            pto::TMUL(x, square, weights[i]);
+            store(dst, r, x, i * kRowCapacity);
+        }
     }
 }
 
-inline void residual(const View &a, const View &b, const View &dst) {
+inline void residual(const View &a, const View &b, const View &dst,
+                     TileLoadTiming *input_timing = nullptr) {
     ++operator_counts.residual;
     same_shape(a, b);
     same_shape(a, dst);
@@ -168,7 +219,7 @@ inline void residual(const View &a, const View &b, const View &dst) {
         for (uint32_t c = 0; c < a.cols; c += kRowCapacity) {
             const uint32_t n = std::min(kRowCapacity, a.cols - c);
             Row x(n), y(n), z(n);
-            load(x, a, r, c);
+            load(x, a, r, c, input_timing);
             load(y, b, r, c);
             pto::TADD(z, x, y);
             store(dst, r, z, c);
@@ -226,19 +277,28 @@ inline void linear(const View &src, const View &weight, const View &dst,
     src.validate();
     weight.validate();
     dst.validate();
-    require(src.cols <= kRowCapacity && src.cols == weight.cols &&
+    require(src.cols == weight.cols &&
             src.rows == dst.rows && weight.rows == dst.cols);
-    Row x(src.cols), w(src.cols), product(src.cols), scratch(src.cols);
-    Reduction sum;
+    auto inputs = row_tiles(src.cols);
+    Row w(kRowCapacity), product(kRowCapacity), scratch(kRowCapacity);
+    Reduction sum, partial;
     alignas(64) float block[64];
     for (uint32_t r = 0; r < src.rows; ++r) {
-        load(x, src, r);
+        for (uint32_t i = 0; i < inputs.size(); ++i)
+            load(inputs[i], src, r, i * kRowCapacity);
         for (uint32_t n = 0; n < dst.cols; n += 64) {
             const uint32_t count = std::min(uint32_t(64), dst.cols - n);
             for (uint32_t j = 0; j < count; ++j) {
-                load(w, weight, n + j);
-                pto::TMUL(product, x, w);
-                pto::TROWSUM(sum, product, scratch);
+                for (uint32_t i = 0; i < inputs.size(); ++i) {
+                    auto &x = inputs[i];
+                    w.SetValidCol(x.GetValidCol());
+                    product.SetValidCol(x.GetValidCol());
+                    scratch.SetValidCol(x.GetValidCol());
+                    load(w, weight, n + j, i * kRowCapacity);
+                    pto::TMUL(product, x, w);
+                    pto::TROWSUM(i ? partial : sum, product, scratch);
+                    if (i) pto::TADD(sum, sum, partial);
+                }
                 auto gm = global_row<float>(reinterpret_cast<uintptr_t>(block + j), 1, 1);
                 pto::TSTORE(gm, sum);
             }

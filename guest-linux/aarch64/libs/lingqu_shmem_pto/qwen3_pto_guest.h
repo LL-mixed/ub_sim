@@ -4,6 +4,9 @@
 #include "lingqu_shmem_mem_service.h"
 #include "lingqu_shmem_pto_endpoint.h"
 
+#define QWEN3_PTO_MODEL_ROW_LIMIT 32768u
+#define QWEN3_PTO_TILE_ROW_LIMIT 4096u
+
 struct qwen3_pto_guest_geometry {
     uint32_t first, end, layers, past, tokens;
     uint32_t hidden, intermediate, query_heads, kv_heads, head_dim, vocab;

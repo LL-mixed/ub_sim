@@ -1,6 +1,7 @@
 #include "qwen3_pto_range.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -135,6 +136,36 @@ static void copy_and_linear_tests(Memory &m) {
             equal(output[r * 67 + n], sum, "linear_tail");
         }
     }
+}
+
+static void wide_row_tests(Memory &m) {
+    constexpr uint32_t hidden = 5120, intermediate = 17408;
+    std::vector<float> input(intermediate), output(hidden);
+    std::vector<uint16_t> weights(2 * intermediate);
+    for (uint32_t i = 0; i < intermediate; ++i) {
+        input[i] = float(int(i % 11) - 5) * (i < qp::kRowCapacity ? 0.125f : 0.5f);
+        weights[i] = i % 2 ? 0xbf00 : 0x3f80; // -0.5 or 1.0 in BF16.
+        weights[intermediate + i] = i < qp::kRowCapacity ? 0x3e80 : 0x3f80;
+    }
+    qp::rms_norm(m.view(input.data(), 1, hidden),
+                 m.view(weights.data(), 1, hidden, qp::DType::BF16),
+                 m.view(output.data(), 1, hidden));
+    double square_sum = 0;
+    for (uint32_t i = 0; i < hidden; ++i) square_sum += double(input[i]) * input[i];
+    for (uint32_t i = 0; i < hidden; ++i)
+        equal(output[i], input[i] * (i % 2 ? -0.5 : 1.0) / std::sqrt(square_sum / hidden + 1e-6),
+              "wide_rms_norm");
+
+    qp::linear(m.view(input.data(), 1, intermediate),
+               m.view(weights.data(), 2, intermediate, qp::DType::BF16),
+               m.view(output.data(), 1, 2));
+    double expected[2] = {};
+    for (uint32_t i = 0; i < intermediate; ++i) {
+        expected[0] += input[i] * (i % 2 ? -0.5 : 1.0);
+        expected[1] += input[i] * (i < qp::kRowCapacity ? 0.25 : 1.0);
+    }
+    equal(output[0], expected[0], "wide_linear_first");
+    equal(output[1], expected[1], "wide_linear_second");
 }
 
 static void rope_test(Memory &m) {
@@ -348,17 +379,32 @@ static void range_test(Memory &m, uint32_t first, uint32_t past) {
         constants.insert(constants.end(), 4, 0); // sin
     }
     auto input = values(first ? 32 : 1, 7);
+    std::vector<half> packed_input(input.size());
+    if (first) {
+        for (size_t i = 0; i < input.size(); ++i) {
+            packed_input[i] = half(input[i]);
+            input[i] = float(packed_input[i]);
+        }
+    }
     std::vector<float> ids{66, 31}, output(32), logits(67);
     std::vector<float> previous(past ? count * (10 + 2 * past * kw) : 1, 0.25f);
     std::vector<float> next(count * (10 + 2 * total * kw), -77);
-    qp::View args[7] = {
-        m.view(input.data(), first ? 2 : 1, first ? 16 : 1),
+    qp::View args[6] = {
+        first ? m.view(packed_input.data(), 2, 16, qp::DType::F16)
+              : m.view(input.data(), 1, 1),
         m.view(previous.data(), 1, previous.size()),
         m.view(ids.data(), 1, first ? 1 : 2),
         m.view(output.data(), 2, 16), m.view(next.data(), 1, next.size()),
-        m.view(logits.data(), 1, 67), m.view(constants.data(), 1, constants.size()),
+        m.view(logits.data(), 1, 67),
     };
-    qp::decoder_range(g, args);
+    const auto constant_view = m.view(constants.data(), 1, constants.size());
+    qp::PackedViews shared_constants(constant_view);
+    const uint64_t reads_before = m.reads, read_bytes_before = m.read_bytes;
+    const uint64_t write_bytes_before = m.write_bytes;
+    qp::decoder_range(g, args, shared_constants);
+    const uint64_t shared_reads = m.reads - reads_before;
+    const uint64_t shared_read_bytes = m.read_bytes - read_bytes_before;
+    const uint64_t shared_write_bytes = m.write_bytes - write_bytes_before;
     const auto c = qp::operator_counts;
     if (c.embedding != (first == 0) || c.decoder_layer != count || c.terminal_logits != 1 ||
         c.copy != count * (past ? 3 : 1) + (first ? 0 : 2) + 1 ||
@@ -386,6 +432,41 @@ static void range_test(Memory &m, uint32_t first, uint32_t past) {
                 for (uint32_t col = 0; col < kw; ++col)
                     equal(next[start + 10 + kind * total * kw + row * kw + col],
                           row < past ? 0.25 : 0, "range_kv_append");
+    }
+    // Trace runs reserve one filename per range. Check the other workspace
+    // in the untraced run using the same inputs and output bindings.
+    if (std::getenv("SIM_W5_TEST_PTO_TRACE_DIR") == nullptr) {
+        const auto shared_output = output, shared_next = next, shared_logits = logits;
+        std::fill(output.begin(), output.end(), 0);
+        std::fill(next.begin(), next.end(), -77);
+        std::fill(logits.begin(), logits.end(), 0);
+        const uint64_t local_reads_before = m.reads, local_read_bytes_before = m.read_bytes;
+        const uint64_t local_write_bytes_before = m.write_bytes;
+        qp::PackedViews local_constants(constant_view);
+        qp::decoder_range(g, args, local_constants, true);
+        if (output != shared_output || next != shared_next || logits != shared_logits)
+            throw std::runtime_error("local_kv_workspace_numerical_mismatch");
+        if (m.remote && (m.reads - local_reads_before >= shared_reads ||
+            m.read_bytes - local_read_bytes_before >= shared_read_bytes ||
+            m.write_bytes - local_write_bytes_before != shared_write_bytes))
+            throw std::runtime_error("local_kv_workspace_callback_mismatch");
+        if (first && m.remote) {
+            std::fill(output.begin(), output.end(), 0);
+            std::fill(next.begin(), next.end(), -77);
+            std::fill(logits.begin(), logits.end(), 0);
+            const uint64_t reads = m.reads, read_bytes = m.read_bytes, write_bytes = m.write_bytes;
+            qp::PackedViews copy_constants(constant_view);
+            qp::decoder_range(g, args, copy_constants, true, true);
+            if (output != shared_output || next != shared_next || logits != shared_logits)
+                throw std::runtime_error("copied_hidden_input_numerical_mismatch");
+            // Direct reads each hidden row in RMSNorm and residual. Copy
+            // replaces those reads with one exact-size transfer.
+            if (m.reads - reads + (2 * g.tokens - 1) != reads - local_reads_before ||
+                m.read_bytes - read_bytes + packed_input.size() * sizeof(half) !=
+                    read_bytes - local_read_bytes_before ||
+                m.write_bytes - write_bytes != shared_write_bytes)
+                throw std::runtime_error("copied_hidden_input_callback_mismatch");
+        }
     }
 }
 
@@ -462,6 +543,7 @@ int main(int argc, char **argv) {
         fp32_norm_rounding_test(memory);
         elementwise_tests(memory);
         copy_and_linear_tests(memory);
+        wide_row_tests(memory);
         rope_test(memory);
         attention_test(memory, 0, 3);
         attention_test(memory, 2, 2);

@@ -54,6 +54,16 @@ def main():
             raise SystemExit(f"incomplete embedding/logits evidence for {mode}")
         if record.get("range_cases") != ["full_prefill_independent_head", "terminal_decode_with_kv"]:
             raise SystemExit(f"incomplete multi-layer range evidence for {mode}")
+        timings = [dict(field.split("=", 1) for field in line.split()[1:])
+                   for line in run.stderr.splitlines() if line.startswith("QWEN3_PTO_HIDDEN_TIMING ")]
+        want_modes = ["direct", "direct", "copy"] if mode == "ub-gm" else ["direct", "direct"]
+        if [timing["mode"] for timing in timings] != want_modes:
+            raise SystemExit(f"incomplete hidden timing mode coverage for {mode}")
+        for timing in timings:
+            if (timing["first"], timing["rms_norm_loads"], timing["residual_loads"]) != ("1", "2", "2"):
+                raise SystemExit(f"incorrect hidden timing scope for {mode}")
+            if timing["mode"] == "direct" and (timing["copy_buffer_ns"], timing["copy_read_ns"]) != ("0", "0"):
+                raise SystemExit(f"unexpected hidden copy timing for {mode}")
         records.append(record)
         trace = output / f"{mode}-trace"
         trace.mkdir(exist_ok=False)

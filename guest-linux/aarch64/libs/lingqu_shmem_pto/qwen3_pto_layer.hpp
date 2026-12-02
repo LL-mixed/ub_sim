@@ -9,10 +9,10 @@ struct LayerGeometry {
     float attention_scale;
 
     void validate() const {
-        require(hidden && hidden <= kRowCapacity && intermediate &&
-                intermediate <= kRowCapacity && query_heads && kv_heads &&
-                query_heads % kv_heads == 0 && head_dim && head_dim % 2 == 0 &&
-                uint64_t(query_heads) * head_dim <= kRowCapacity &&
+        require(hidden && hidden <= kModelRowLimit && intermediate &&
+                intermediate <= kModelRowLimit && query_heads && kv_heads &&
+                query_heads % kv_heads == 0 && head_dim && head_dim <= kRowCapacity &&
+                head_dim % 2 == 0 && uint64_t(query_heads) * head_dim <= kModelRowLimit &&
                 std::isfinite(attention_scale) && attention_scale > 0);
     }
 };
@@ -70,7 +70,6 @@ inline void terminal_logits(const View &hidden, const View &norm_weight,
                             LinearObserver observe = nullptr, void *context = nullptr) {
     ++operator_counts.terminal_logits;
     hidden.validate();
-    require(hidden.cols <= kRowCapacity);
     geometry(norm_weight, 1, hidden.cols);
     geometry(head_weight, logits.cols, hidden.cols);
     geometry(logits, hidden.rows, head_weight.rows);
@@ -79,6 +78,10 @@ inline void terminal_logits(const View &hidden, const View &norm_weight,
     linear(normalized.view(), head_weight, logits, observe, context);
 }
 
+struct HiddenLoadTiming {
+    TileLoadTiming rms_norm, residual;
+};
+
 // All numerical operations, including cache copying, use the common PTO
 // implementation. No model/reference callback participates in this graph.
 // Empty prefill caches are represented by null pointers, not zero-size views.
@@ -86,7 +89,8 @@ inline void decoder_layer(const LayerGeometry &g, const LayerWeights &w,
                           const View &hidden, const View &factors,
                           const View *previous_key, const View *previous_value,
                           const View &next_key, const View &next_value,
-                          const View &output, uint32_t past_tokens) {
+                          const View &output, uint32_t past_tokens,
+                          HiddenLoadTiming *hidden_timing = nullptr) {
     ++operator_counts.decoder_layer;
     g.validate();
     const uint32_t tokens = hidden.rows;
@@ -131,7 +135,8 @@ inline void decoder_layer(const LayerGeometry &g, const LayerWeights &w,
         copy_rows(*previous_key, slice(next_key, 0, 0, past_tokens, kvwidth));
         copy_rows(*previous_value, slice(next_value, 0, 0, past_tokens, kvwidth));
     }
-    rms_norm(hidden, w.input_norm, normalized.view());
+    rms_norm(hidden, w.input_norm, normalized.view(),
+             hidden_timing ? &hidden_timing->rms_norm : nullptr);
     linear(normalized.view(), w.query, q.view());
     linear(normalized.view(), w.key, k.view());
     linear(normalized.view(), w.value,
@@ -157,7 +162,8 @@ inline void decoder_layer(const LayerGeometry &g, const LayerWeights &w,
                   past_tokens, g.attention_scale);
     }
     linear(context.view(), w.output, projected.view());
-    residual(hidden, projected.view(), residual_hidden.view());
+    residual(hidden, projected.view(), residual_hidden.view(),
+             hidden_timing ? &hidden_timing->residual : nullptr);
     rms_norm(residual_hidden.view(), w.post_norm, post.view());
     linear(post.view(), w.gate, gate.view());
     linear(post.view(), w.up, up.view());

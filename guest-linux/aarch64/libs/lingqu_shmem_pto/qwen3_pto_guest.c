@@ -96,10 +96,13 @@ int qwen3_pto_guest_prepare(
     *operation = NULL;
     if (!g || !request_id || !fingerprint || !requester_cna || g->first >= g->end ||
         g->end > g->layers || g->layers > 128 || !g->tokens ||
-        (uint64_t)g->past + g->tokens > 4096 || !g->hidden || g->hidden > 4096 ||
-        !g->intermediate || g->intermediate > 4096 || !g->query_heads || !g->kv_heads ||
-        g->query_heads % g->kv_heads || !g->head_dim || g->head_dim % 2 ||
-        (uint64_t)g->query_heads * g->head_dim > 4096 || !g->vocab || g->vocab > (1u << 24))
+        (uint64_t)g->past + g->tokens > QWEN3_PTO_TILE_ROW_LIMIT ||
+        !g->hidden || g->hidden > QWEN3_PTO_MODEL_ROW_LIMIT ||
+        !g->intermediate || g->intermediate > QWEN3_PTO_MODEL_ROW_LIMIT ||
+        !g->query_heads || !g->kv_heads || g->query_heads % g->kv_heads ||
+        !g->head_dim || g->head_dim > QWEN3_PTO_TILE_ROW_LIMIT || g->head_dim % 2 ||
+        (uint64_t)g->query_heads * g->head_dim > QWEN3_PTO_MODEL_ROW_LIMIT ||
+        !g->vocab || g->vocab > (1u << 24))
         return -EINVAL;
     memcpy(&scale, &g->scale_bits, sizeof(scale));
     if (!isfinite(scale) || fabsf(scale - 1.0f / sqrtf((float)g->head_dim)) > 1e-7f)

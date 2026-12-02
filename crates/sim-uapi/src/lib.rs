@@ -16463,10 +16463,17 @@ fn run_pto_ub_gm_chipbackend(
         .map(|ubpu| ubpu.node_id)
         .ok_or_else(|| "missing_ubpu_node".to_string())?;
     let mut runtime_args = req.args.clone();
-    let private_payload = match req.callable_id {
-        PTO_UB_GM_QWEN3_RANGE_CALLABLE_ID => Some(qwen3_pto_range::private_constants(
+    let mut qwen3_constants = if req.callable_id == PTO_UB_GM_QWEN3_RANGE_CALLABLE_ID {
+        Some(qwen3_pto_range::private_constants(
             &qwen3_pto_range::validate(req)?,
-        )?),
+        )?)
+    } else {
+        None
+    };
+    let private_payload = match req.callable_id {
+        PTO_UB_GM_QWEN3_RANGE_CALLABLE_ID => qwen3_constants
+            .as_mut()
+            .map(qwen3_pto_range::PrivateConstants::take_descriptor),
         PTO_UB_GM_DEEPSEEK_V4_FLASH_RANGE_CALLABLE_ID => {
             let source = deepseek_v4_flash_model_source()?;
             if source.format != DeepseekV4FlashModelFormat::Gguf {
@@ -16499,24 +16506,13 @@ fn run_pto_ub_gm_chipbackend(
         }
         runtime_args.insert(
             6,
-            if req.callable_id == PTO_UB_GM_DEEPSEEK_V4_FLASH_RANGE_CALLABLE_ID {
-                SimplerRuntimeArg::InputBytesSegment {
-                    endpoint: MemoryEndpoint {
-                        node: ubpu_node,
-                        segment: private_segment,
-                        offset: 0,
-                    },
-                    bytes: private_payload_bytes,
-                }
-            } else {
-                SimplerRuntimeArg::InputSegment {
-                    endpoint: MemoryEndpoint {
-                        node: ubpu_node,
-                        segment: private_segment,
-                        offset: 0,
-                    },
-                    bytes: private_payload_bytes,
-                }
+            SimplerRuntimeArg::InputBytesSegment {
+                endpoint: MemoryEndpoint {
+                    node: ubpu_node,
+                    segment: private_segment,
+                    offset: 0,
+                },
+                bytes: private_payload_bytes,
             },
         );
     }
@@ -16625,7 +16621,7 @@ fn run_pto_ub_gm_chipbackend(
     }
     if req.callable_id == PTO_UB_GM_QWEN3_RANGE_CALLABLE_ID {
         let _ = emit_pto_ub_gm_log_line(libc::STDERR_FILENO, &format!(
-            "qwen3-pto-range: request={} private_constants_bytes={} shared_payload_staging_bytes={} status={}\n",
+            "qwen3-pto-range: request={} private_constants_bytes={} private_weights=mapped shared_payload_staging_bytes={} status={}\n",
             req.request_id, private_payload_bytes, staged_bytes, if run_result.is_ok() { "pass" } else { "fail" }));
     }
     if req.callable_id == PTO_UB_GM_DEEPSEEK_V4_FLASH_RANGE_CALLABLE_ID {
@@ -17265,7 +17261,7 @@ fn pto_ub_gm_manifest_callable_id(
         }
         Some(contract)
             if contract.id == PTO_UB_GM_QWEN3_RANGE_CALLABLE_ID
-                && contract.contract == "qwen3_range_v1"
+                && contract.contract == "qwen3_range_v2"
                 && manifest.simpler_runtime.orch_function_name == "build_qwen3_pto_range_graph" =>
         {
             Ok(contract.id)
@@ -18187,7 +18183,7 @@ fn pto_ub_gm_callable_fingerprint(
             fingerprint_field(&mut hash, b"lingqu.pto.ub_gm.qwen3_operator.v1")
         }
         PTO_UB_GM_QWEN3_RANGE_CALLABLE_ID => {
-            fingerprint_field(&mut hash, b"lingqu.pto.ub_gm.qwen3_range.v1")
+            fingerprint_field(&mut hash, b"lingqu.pto.ub_gm.qwen3_range.v2")
         }
         PTO_UB_GM_DEEPSEEK_V4_FLASH_RANGE_CALLABLE_ID => {
             fingerprint_field(&mut hash, b"lingqu.pto.ub_gm.deepseek_v4_flash_range.v1")

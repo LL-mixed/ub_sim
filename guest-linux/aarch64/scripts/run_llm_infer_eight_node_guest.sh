@@ -2821,6 +2821,18 @@ validate_node_log() {
         assert_log_count "$qemu_log" "deepseek-v4-flash-pto-range: .*shared_payload_staging_bytes=0 status=pass" "$expected_managed_steps" "$node_id direct DeepSeek PTO range completions" || return 1
       else
         assert_log_count "$qemu_log" "QWEN3_PTO_OPERATOR_COUNTS .*kernel_complete=1" "$expected_managed_steps" "$node_id direct Qwen PTO range completions" || return 1
+        if [[ -n "${SIM_QWEN3_PTO_KV_WORKSPACE:-}" ]]; then
+          assert_log_count "$qemu_log" "QWEN3_PTO_OPERATOR_COUNTS .*kernel_complete=1 kv_workspace=${SIM_QWEN3_PTO_KV_WORKSPACE}$" "$expected_managed_steps" "$node_id Qwen KV workspace" || return 1
+        fi
+        if [[ -n "${SIM_QWEN3_PTO_HIDDEN_INPUT:-}" ]]; then
+          local hidden_input="$SIM_QWEN3_PTO_HIDDEN_INPUT" hidden_copy_bytes='0'
+          if (( idx == 1 )); then
+            hidden_input='token_ids'
+          elif [[ "$hidden_input" == copy ]]; then
+            hidden_copy_bytes='[1-9][0-9]*'
+          fi
+          assert_log_count "$qemu_log" "QWEN3_PTO_OPERATOR_COUNTS .*hidden_input=${hidden_input} hidden_copy_bytes=${hidden_copy_bytes} hidden_copy_ns=[0-9]+ kernel_complete=1" "$expected_managed_steps" "$node_id Qwen hidden input" || return 1
+        fi
       fi
       assert_log_has "$qemu_log" "QEMU_UB_GM_LOAD request=" "$node_id direct PTO TLOAD" || return 1
       assert_log_has "$qemu_log" "QEMU_UB_GM_STORE request=" "$node_id direct PTO TSTORE" || return 1

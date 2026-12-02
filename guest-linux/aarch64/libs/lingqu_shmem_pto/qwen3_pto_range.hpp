@@ -1,8 +1,10 @@
 #pragma once
 #include "qwen3_pto_layer.hpp"
 #include "qwen3_pto_trace.hpp"
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
+#include <optional>
 
 namespace lingqu::qwen3_pto {
 
@@ -36,7 +38,9 @@ public:
     void finish() const { require(offset_ == backing_.cols); }
 };
 
-inline void decoder_range(const RangeGeometry &g, const View (&args)[7]) {
+template <typename Constants>
+inline void decoder_range(const RangeGeometry &g, const View (&args)[6], Constants &constants,
+                          bool local_kv_workspace = false, bool copy_hidden_input = false) {
     operator_counts = {};
     g.validate();
     const auto &d = g.layer;
@@ -55,7 +59,7 @@ inline void decoder_range(const RangeGeometry &g, const View (&args)[7]) {
     require(args[1].dtype == DType::F32 && args[2].dtype == DType::F32 &&
             args[4].dtype == DType::F32 && args[5].dtype == DType::F32);
 
-    PackedViews constants(args[6]), previous(args[1]), next(args[4]);
+    PackedViews previous(args[1]), next(args[4]);
     View table{}, norm{}, head{};
     if (g.first == 0) table = constants.take(g.vocab, d.hidden);
     if (g.end == g.layers) {
@@ -88,7 +92,13 @@ inline void decoder_range(const RangeGeometry &g, const View (&args)[7]) {
     RangeTrace trace(g.first, g.end, g.past, g.tokens, d.hidden, kw, g.vocab);
 
     LocalMatrix a(g.tokens, d.hidden), b(g.tokens, d.hidden);
+    std::optional<LocalMatrix> kv_workspace;
+    if (local_kv_workspace) kv_workspace.emplace(2 * total, kw);
     View current = args[0];
+    std::vector<half> hidden_copy;
+    HiddenLoadTiming hidden_timing;
+    const bool time_hidden = g.first && current.dtype == DType::F16;
+    uint64_t hidden_copy_bytes = 0, hidden_copy_ns = 0, hidden_buffer_ns = 0;
     if (g.first == 0) {
         Row ids(g.tokens);
         load(ids, args[2], 0);
@@ -100,32 +110,68 @@ inline void decoder_range(const RangeGeometry &g, const View (&args)[7]) {
         }
         embedding(table, selected, a.view());
         current = a.view();
+    } else if (copy_hidden_input) {
+        require(current.dtype == DType::F16 && current.row_stride == current.cols &&
+                current.col_stride == 1);
+        const auto elements = size_t(current.rows) * current.cols;
+        hidden_copy_bytes = elements * sizeof(half);
+        const auto buffer_started = std::chrono::steady_clock::now();
+        hidden_copy.resize(elements);
+        const auto started = std::chrono::steady_clock::now();
+        require(pto::cpu::ub_gm::read(reinterpret_cast<const void *>(current.address),
+                                     hidden_copy.data(), hidden_copy_bytes));
+        hidden_copy_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - started).count();
+        hidden_buffer_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            started - buffer_started).count();
+        current.address = reinterpret_cast<uintptr_t>(hidden_copy.data());
     }
     trace.matrix(5, g.first, current);
     for (uint32_t i = 0; i < count; ++i) {
         View destination = current.address == a.view().address ? b.view() : a.view();
+        View key = new_key[i], value = new_value[i];
+        if (kv_workspace) {
+            const View workspace = kv_workspace->view();
+            key = slice(workspace, 0, 0, total, kw);
+            value = slice(workspace, total, 0, total, kw);
+        }
         decoder_layer(d, weights[i], current, factors,
             g.past ? &old_key[i] : nullptr, g.past ? &old_value[i] : nullptr,
-            new_key[i], new_value[i], destination, g.past);
+            key, value, destination, g.past, time_hidden && i == 0 ? &hidden_timing : nullptr);
+        if (kv_workspace) {
+            copy_rows(key, new_key[i]);
+            copy_rows(value, new_value[i]);
+        }
         current = destination;
         trace.matrix(1, g.first + i, current);
-        trace.matrix(2, g.first + i, new_key[i]);
-        trace.matrix(3, g.first + i, new_value[i]);
+        trace.matrix(2, g.first + i, key);
+        trace.matrix(3, g.first + i, value);
     }
     copy_rows(current, args[3]);
     if (g.end == g.layers)
         terminal_logits(slice(current, g.tokens - 1, 0, 1, d.hidden), norm, head, args[5],
                         trace.enabled() ? &RangeTrace::logits : nullptr, &trace);
     trace.finish();
+    if (time_hidden) {
+        std::fprintf(stderr, "QWEN3_PTO_HIDDEN_TIMING first=%u tokens=%u past=%u mode=%s"
+            " copy_buffer_ns=%" PRIu64 " copy_read_ns=%" PRIu64
+            " rms_norm_loads=%" PRIu64 " rms_norm_load_ns=%" PRIu64
+            " residual_loads=%" PRIu64 " residual_load_ns=%" PRIu64 "\n",
+            g.first, g.tokens, g.past, copy_hidden_input ? "copy" : "direct",
+            hidden_buffer_ns, hidden_copy_ns, hidden_timing.rms_norm.calls, hidden_timing.rms_norm.ns,
+            hidden_timing.residual.calls, hidden_timing.residual.ns);
+    }
     const auto &c = operator_counts;
     std::fprintf(stderr, "QWEN3_PTO_OPERATOR_COUNTS first=%u end=%u tokens=%u past=%u"
         " copy=%" PRIu64 " rms_norm=%" PRIu64 " linear=%" PRIu64 " rope=%" PRIu64
         " attention=%" PRIu64 " residual=%" PRIu64 " swiglu=%" PRIu64
         " softmax=%" PRIu64 " embedding=%" PRIu64 " decoder_layer=%" PRIu64
-        " terminal_logits=%" PRIu64 " kernel_complete=1\n",
+        " terminal_logits=%" PRIu64 " hidden_input=%s hidden_copy_bytes=%" PRIu64
+        " hidden_copy_ns=%" PRIu64 " kernel_complete=1 kv_workspace=%s\n",
         g.first, g.end, g.tokens, g.past, c.copy, c.rms_norm, c.linear, c.rope,
         c.attention, c.residual, c.swiglu, c.softmax, c.embedding, c.decoder_layer,
-        c.terminal_logits);
+        c.terminal_logits, g.first ? (copy_hidden_input ? "copy" : "direct") : "token_ids",
+        hidden_copy_bytes, hidden_copy_ns, local_kv_workspace ? "local" : "shared");
 }
 
 } // namespace lingqu::qwen3_pto

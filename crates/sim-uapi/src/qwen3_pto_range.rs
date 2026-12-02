@@ -2,6 +2,9 @@
 //! stay in UB_GM; this module must never materialize those payloads.
 use super::*;
 
+const MODEL_ROW_LIMIT: u32 = 32768;
+const TILE_ROW_LIMIT: u32 = 4096;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Qwen3PtoRangeGeometry {
     pub first: u32,
@@ -42,17 +45,18 @@ impl Qwen3PtoRangeGeometry {
             || self.end > self.layers
             || self.layers > 128
             || self.tokens == 0
-            || u64::from(self.tokens) + u64::from(self.past) > 4096
+            || u64::from(self.tokens) + u64::from(self.past) > u64::from(TILE_ROW_LIMIT)
             || self.hidden == 0
-            || self.hidden > 4096
+            || self.hidden > MODEL_ROW_LIMIT
             || self.intermediate == 0
-            || self.intermediate > 4096
+            || self.intermediate > MODEL_ROW_LIMIT
             || self.kv_heads == 0
             || self.query_heads == 0
             || self.query_heads % self.kv_heads != 0
             || self.head_dim == 0
+            || self.head_dim > TILE_ROW_LIMIT
             || self.head_dim % 2 != 0
-            || u64::from(self.query_heads) * u64::from(self.head_dim) > 4096
+            || u64::from(self.query_heads) * u64::from(self.head_dim) > u64::from(MODEL_ROW_LIMIT)
             || self.vocab == 0
             || self.vocab > (1 << 24)
             || !scale.is_finite()
@@ -162,50 +166,99 @@ pub(crate) fn validate(req: &PtoUbGmDispatchV2Req) -> Result<Qwen3PtoRangeGeomet
     Ok(g)
 }
 
-fn append_weight(
-    destination: &mut Vec<u8>,
-    loaded: &qwen3_dense_reference::Qwen3DenseReferenceLoadedWeights,
-    name: &str,
-    rows: u32,
-    cols: u32,
-) -> Result<(), String> {
-    use qwen3_dense_reference::Qwen3DenseReferenceWeightDType as D;
-    let tensor = loaded
-        .tensors
-        .get(name)
-        .ok_or_else(|| format!("qwen3_pto_missing_weight:{name}"))?;
-    if tensor.shape != [u64::from(rows), u64::from(cols)]
-        && !(rows == 1 && tensor.shape == [u64::from(cols)])
-    {
-        return Err(format!("qwen3_pto_weight_geometry:{name}"));
-    }
-    let payload = materialize_full_weight_tensor_payload(name, &loaded.tensors)?;
-    let width = match tensor.dtype {
-        D::F32 => 4,
-        D::F16 | D::BF16 => 2,
-        _ => return Err(format!("qwen3_pto_weight_dtype:{name}")),
-    };
-    if payload.len() as u64 != u64::from(rows) * u64::from(cols) * width {
-        return Err(format!("qwen3_pto_weight_bytes:{name}"));
-    }
-    for word in payload.chunks_exact(width as usize) {
-        let value = match tensor.dtype {
-            D::F32 => f32::from_le_bytes(word.try_into().unwrap()),
-            D::F16 => f16_bits_to_f32(u16::from_le_bytes(word.try_into().unwrap())),
-            D::BF16 => {
-                f32::from_bits(u32::from(u16::from_le_bytes(word.try_into().unwrap())) << 16)
-            }
-            _ => unreachable!(),
-        };
-        if !value.is_finite() {
-            return Err(format!("qwen3_pto_nonfinite_weight:{name}"));
-        }
-        destination.extend_from_slice(&value.to_le_bytes());
-    }
-    Ok(())
+// The descriptor is copied through the Simpler private input segment, while
+// these mappings and rotary factors stay alive until native dispatch returns.
+#[derive(Default)]
+pub(crate) struct PrivateConstants {
+    descriptor: Vec<u8>,
+    shards: BTreeMap<String, Arc<Qwen3MappedFile>>,
+    rotary: Vec<f32>,
 }
 
-pub(crate) fn private_constants(g: &Qwen3PtoRangeGeometry) -> Result<Vec<u8>, String> {
+impl PrivateConstants {
+    pub(crate) fn take_descriptor(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.descriptor)
+    }
+
+    fn append_record(&mut self, address: usize, bytes: usize, dtype: u64) {
+        for value in [address as u64, bytes as u64, dtype] {
+            self.descriptor.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+
+    fn append_weight(
+        &mut self,
+        loaded: &Qwen3DenseReferenceLoadedWeights,
+        name: &str,
+        rows: u32,
+        cols: u32,
+    ) -> Result<(), String> {
+        use qwen3_dense_reference::Qwen3DenseReferenceWeightDType as D;
+        use std::collections::btree_map::Entry;
+
+        let tensor = loaded
+            .tensors
+            .get(name)
+            .ok_or_else(|| format!("qwen3_pto_missing_weight:{name}"))?;
+        if tensor.shape != [u64::from(rows), u64::from(cols)]
+            && !(rows == 1 && tensor.shape == [u64::from(cols)])
+        {
+            return Err(format!("qwen3_pto_weight_geometry:{name}"));
+        }
+        let (dtype, width) = match tensor.dtype {
+            D::F32 => (0, 4),
+            D::F16 => (1, 2),
+            D::BF16 => (2, 2),
+            _ => return Err(format!("qwen3_pto_weight_dtype:{name}")),
+        };
+        let source = tensor
+            .source_file
+            .as_ref()
+            .ok_or_else(|| format!("qwen3_pto_weight_source:{name}"))?;
+        let bounds_error = || format!("qwen3_pto_weight_bounds:{name}");
+        let [first, end] = tensor.data_offsets.ok_or_else(bounds_error)?;
+        let bytes = u64::from(rows) * u64::from(cols) * width;
+        if end.checked_sub(first) != Some(bytes) {
+            return Err(bounds_error());
+        }
+        let start = tensor
+            .data_base_offset
+            .checked_add(first)
+            .ok_or_else(bounds_error)?;
+        let end = start.checked_add(bytes).ok_or_else(bounds_error)?;
+        let range = usize::try_from(start).map_err(|_| bounds_error())?
+            ..usize::try_from(end).map_err(|_| bounds_error())?;
+        let mapping = match self.shards.entry(source.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(qwen3_map_file_read_only(Path::new(source))?),
+        };
+        let payload = mapping.bytes().get(range).ok_or_else(bounds_error)?;
+        let address = payload.as_ptr() as usize;
+        if address % width as usize != 0 {
+            return Err(format!("qwen3_pto_weight_alignment:{name}"));
+        }
+        // Inspect only the exponent bytes. This keeps the original finite
+        // weight check without making an FP32 copy of the range.
+        let finite = match tensor.dtype {
+            D::F32 => payload
+                .chunks_exact(4)
+                .all(|word| (word[3] & 0x7f, word[2] & 0x80) != (0x7f, 0x80)),
+            D::F16 => payload.chunks_exact(2).all(|word| word[1] & 0x7c != 0x7c),
+            D::BF16 => payload
+                .chunks_exact(2)
+                .all(|word| (word[1] & 0x7f, word[0] & 0x80) != (0x7f, 0x80)),
+            _ => unreachable!(),
+        };
+        if !finite {
+            return Err(format!("qwen3_pto_nonfinite_weight:{name}"));
+        }
+        let bytes = payload.len();
+        self.append_record(address, bytes, dtype);
+        Ok(())
+    }
+}
+
+pub(crate) fn private_constants(g: &Qwen3PtoRangeGeometry) -> Result<PrivateConstants, String> {
     g.validate()?;
     let path = std::env::var("SIM_QWEN3_DENSE_WEIGHTS_PATH")
         .map_err(|_| "qwen3_pto_missing_weights_path")?;
@@ -232,18 +285,12 @@ pub(crate) fn private_constants(g: &Qwen3PtoRangeGeometry) -> Result<Vec<u8>, St
         return Err("qwen3_pto_model_profile_mismatch".into());
     }
     let loaded = qwen3_dense_reference_cached_loaded_weights(&path)?;
-    let mut out = Vec::new();
+    let mut out = PrivateConstants::default();
     if g.first == 0 {
-        append_weight(
-            &mut out,
-            &loaded,
-            "model.embed_tokens.weight",
-            g.vocab,
-            g.hidden,
-        )?;
+        out.append_weight(&loaded, "model.embed_tokens.weight", g.vocab, g.hidden)?;
     }
     if g.end == g.layers {
-        append_weight(&mut out, &loaded, "model.norm.weight", 1, g.hidden)?;
+        out.append_weight(&loaded, "model.norm.weight", 1, g.hidden)?;
         // Match the model's declared head, including checkpoints that store
         // an explicit head despite tie_word_embeddings=true in config.json.
         let head = if loaded.tensors.contains_key("lm_head.weight") {
@@ -251,7 +298,7 @@ pub(crate) fn private_constants(g: &Qwen3PtoRangeGeometry) -> Result<Vec<u8>, St
         } else {
             "model.embed_tokens.weight"
         };
-        append_weight(&mut out, &loaded, head, g.vocab, g.hidden)?;
+        out.append_weight(&loaded, head, g.vocab, g.hidden)?;
     }
     let qw = g.query_heads * g.head_dim;
     let kw = g.kv_heads * g.head_dim;
@@ -269,8 +316,7 @@ pub(crate) fn private_constants(g: &Qwen3PtoRangeGeometry) -> Result<Vec<u8>, St
             ("mlp.up_proj.weight", g.intermediate, g.hidden),
             ("mlp.down_proj.weight", g.hidden, g.intermediate),
         ] {
-            append_weight(
-                &mut out,
+            out.append_weight(
                 &loaded,
                 &format!("model.layers.{layer}.{suffix}"),
                 rows,
@@ -281,14 +327,16 @@ pub(crate) fn private_constants(g: &Qwen3PtoRangeGeometry) -> Result<Vec<u8>, St
     for position in g.past..g.past + g.tokens {
         for sine in [false, true] {
             for col in 0..g.head_dim / 2 {
-                let value = rope_factor(position, col, g.head_dim, sine);
-                out.extend_from_slice(&value.to_le_bytes());
+                out.rotary
+                    .push(rope_factor(position, col, g.head_dim, sine));
             }
         }
     }
-    if out.len() / 4 > u32::MAX as usize {
-        return Err("qwen3_pto_constants_too_large".into());
-    }
+    out.append_record(
+        out.rotary.as_ptr() as usize,
+        out.rotary.len() * std::mem::size_of::<f32>(),
+        0,
+    );
     Ok(out)
 }
 
@@ -336,7 +384,7 @@ mod tests {
     use sim_core::{SimplerUbGmAccess, SimplerUbGmBinding, SimplerUbGmView};
 
     fn request(first: u32, end: u32, past: u32) -> PtoUbGmDispatchV2Req {
-        let g = Qwen3PtoRangeGeometry {
+        request_for_geometry(Qwen3PtoRangeGeometry {
             first,
             end,
             layers: 2,
@@ -349,10 +397,13 @@ mod tests {
             head_dim: 8,
             vocab: 67,
             scale_bits: (1f32 / 8f32.sqrt()).to_bits(),
-        };
+        })
+    }
+
+    fn request_for_geometry(g: Qwen3PtoRangeGeometry) -> PtoUbGmDispatchV2Req {
         let mut args = Vec::new();
         for (i, shape) in g.guest_shapes().unwrap().iter().enumerate() {
-            let dtype = if i == 3 || (i == 0 && first > 0) {
+            let dtype = if i == 3 || (i == 0 && g.first > 0) {
                 1
             } else {
                 0
@@ -395,6 +446,80 @@ mod tests {
             requester_cna: 0x10001,
             args,
         }
+    }
+
+    #[test]
+    fn range_contract_accepts_qwen3_14b_without_widening_context_tiles() {
+        let geometry = Qwen3PtoRangeGeometry {
+            first: 20,
+            end: 40,
+            layers: 40,
+            past: 3,
+            tokens: 1,
+            hidden: 5120,
+            intermediate: 17408,
+            query_heads: 40,
+            kv_heads: 8,
+            head_dim: 128,
+            vocab: 151936,
+            scale_bits: (1f32 / 128f32.sqrt()).to_bits(),
+        };
+        let request = request_for_geometry(geometry.clone());
+        assert_eq!(validate(&request), Ok(geometry.clone()));
+        assert_eq!(geometry.guest_shapes().unwrap()[0], [1, 5120]);
+        assert_eq!(geometry.guest_shapes().unwrap()[4], [1, 164040]);
+        assert!(Qwen3PtoRangeGeometry {
+            past: 4096,
+            ..geometry
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn private_weight_records_keep_mapped_bf16_and_reject_nonfinite_weights() {
+        use qwen3_dense_reference::{
+            Qwen3DenseReferenceWeightDType, Qwen3DenseReferenceWeightTensorMetadata,
+        };
+
+        let path =
+            std::env::temp_dir().join(format!("qwen3-pto-mapped-weight-{}", std::process::id()));
+        fs::write(&path, [0x80, 0x3f, 0x00, 0xbf, 0x80, 0x7f]).unwrap();
+        let tensor = Qwen3DenseReferenceWeightTensorMetadata {
+            dtype: Qwen3DenseReferenceWeightDType::BF16,
+            shape: vec![1, 2],
+            data_offsets: Some([0, 4]),
+            source_file: Some(path.to_string_lossy().into_owned()),
+            data_base_offset: 0,
+        };
+        let mut loaded = Qwen3DenseReferenceLoadedWeights {
+            source: tensor.source_file.clone().unwrap(),
+            tensors: BTreeMap::from([("weight".into(), tensor.clone())]),
+        };
+        let mut constants = PrivateConstants::default();
+        constants.append_weight(&loaded, "weight", 1, 2).unwrap();
+        let descriptor = constants.take_descriptor();
+        assert_eq!(descriptor.len(), 24);
+        let words: Vec<_> = descriptor
+            .chunks_exact(8)
+            .map(|word| u64::from_le_bytes(word.try_into().unwrap()))
+            .collect();
+        let mapping = &constants.shards[&loaded.source];
+        assert_eq!(words, [mapping.bytes().as_ptr() as u64, 4, 2]);
+        loaded.tensors.insert(
+            "weight".into(),
+            Qwen3DenseReferenceWeightTensorMetadata {
+                data_offsets: Some([2, 6]),
+                ..tensor
+            },
+        );
+        assert_eq!(
+            constants
+                .append_weight(&loaded, "weight", 1, 2)
+                .unwrap_err(),
+            "qwen3_pto_nonfinite_weight:weight"
+        );
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -3505,7 +3505,7 @@ def build(args: argparse.Namespace, simpler_root: Path, pto_isa_root: Path) -> i
     if args.profile == "host_qwen3_operator":
         manifest["pto_ub_gm_callable"] = {"id": 2, "contract": "qwen3_operator_v1"}
     if args.profile == "host_qwen3_range":
-        manifest["pto_ub_gm_callable"] = {"id": 3, "contract": "qwen3_range_v1"}
+        manifest["pto_ub_gm_callable"] = {"id": 3, "contract": "qwen3_range_v2"}
     if args.profile == "host_deepseek_v4_flash_range":
         manifest["pto_ub_gm_callable"] = {
             "id": 5,

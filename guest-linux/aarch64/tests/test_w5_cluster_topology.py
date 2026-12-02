@@ -157,18 +157,20 @@ class W5ClusterTopologyTest(unittest.TestCase):
     def test_cli_model_io_defaults_only_for_validated_profiles(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             config = Path(temp_dir) / "w5.env"
-            for profile, expected in (
-                ("qwen3_0_6b_decode", "direct"),
-                ("qwen3_14b_decode", "bulk"),
+            for profile, options, expected, workspace, hidden_input in (
+                ("qwen3_0_6b_decode", (), "direct", "shared", "direct"),
+                ("qwen3_0_6b_decode", ("--kv-workspace", "local", "--hidden-input=copy"),
+                 "direct", "local", "copy"),
+                ("qwen3_14b_decode", (), "bulk", None, None),
             ):
-                with self.subTest(profile=profile):
+                with self.subTest(profile=profile, workspace=workspace):
                     config.write_text(
                         f"SIM_UAPI_W5_PROFILE={profile}\n"
                         f"SIM_QWEN3_DENSE_WEIGHTS_PATH={self.repo}\n",
                         encoding="utf-8",
                     )
                     result = subprocess.run(
-                        [str(self.config_runner), "--print-env", str(config)],
+                        [str(self.config_runner), "--print-env", *options, str(config)],
                         cwd=self.repo,
                         check=False,
                         text=True,
@@ -180,6 +182,12 @@ class W5ClusterTopologyTest(unittest.TestCase):
                     self.assertIn(
                         f"SIM_W5_MODEL_IO={expected}\n", result.stdout
                     )
+                    if workspace is None:
+                        self.assertNotIn("SIM_QWEN3_PTO_KV_WORKSPACE=", result.stdout)
+                        self.assertNotIn("SIM_QWEN3_PTO_HIDDEN_INPUT=", result.stdout)
+                    else:
+                        self.assertIn(f"SIM_QWEN3_PTO_KV_WORKSPACE={workspace}\n", result.stdout)
+                        self.assertIn(f"SIM_QWEN3_PTO_HIDDEN_INPUT={hidden_input}\n", result.stdout)
 
     def test_numerical_trace_requires_single_request_direct_model(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -372,6 +380,34 @@ class W5ClusterTopologyTest(unittest.TestCase):
             "managed serving cannot use legacy memory-reuse test options",
             result.stderr,
         )
+
+    def test_cli_rejects_invalid_qwen_kv_workspace(self):
+        for args, error in (
+            (("--kv-workspace=",), "--kv-workspace requires shared or local"),
+            (("--kv-workspace", "unknown"), "--kv-workspace requires shared or local"),
+            (("--model-io", "bulk", "--kv-workspace", "local"),
+             "local KV workspace requires managed Qwen direct model I/O"),
+            (("--model-io", "direct", "--kv-workspace=local"),
+             "local KV workspace requires managed Qwen direct model I/O"),
+        ):
+            with self.subTest(args=args):
+                result = self.run_config("--print-env", *args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(error, result.stderr)
+
+    def test_cli_rejects_invalid_qwen_hidden_input(self):
+        for args, error in (
+            (("--hidden-input=",), "--hidden-input requires direct or copy"),
+            (("--hidden-input", "unknown"), "--hidden-input requires direct or copy"),
+            (("--model-io", "bulk", "--hidden-input", "copy"),
+             "copied hidden input requires managed Qwen direct model I/O"),
+            (("--model-io", "direct", "--hidden-input=copy"),
+             "copied hidden input requires managed Qwen direct model I/O"),
+        ):
+            with self.subTest(args=args):
+                result = self.run_config("--print-env", *args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(error, result.stderr)
 
     def test_cli_can_find_user_cargo_for_managed_sim_cli_build(self):
         source = self.config_runner.read_text(encoding="utf-8")
