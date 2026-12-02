@@ -129,10 +129,14 @@ mod managed_object_ref;
 mod obmm_eval;
 mod obmm_remote;
 mod obmm_scale;
+mod qwen38_pp8;
 mod qwen3_pto;
 mod qwen3_simpler;
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("qwen38-pp8-run-stage")) {
+        return qwen38_pp8::cli();
+    }
     if managed_object_ref::run_if_requested()?.is_some() {
         return Ok(());
     }

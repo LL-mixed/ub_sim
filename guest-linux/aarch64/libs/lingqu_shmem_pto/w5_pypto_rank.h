@@ -11,6 +11,13 @@ struct w5_pypto_rank;
  * must close any returned handle, including after a failed open. */
 int w5_pypto_rank_open(struct w5_pypto_rank **rank_out);
 
+/* The borrowed OBMM view stays valid until publication or rank close. */
+int w5_qwen38_begin(struct w5_pypto_rank *rank, uint32_t expected_rank,
+    uint64_t step, uint64_t hidden_bytes, const void **incoming, uint64_t *previous_token);
+int w5_qwen38_publish(struct w5_pypto_rank *rank, uint64_t step, const void *hidden,
+    uint64_t hidden_bytes, uint64_t sampled_token, uint64_t logits_checksum,
+    uint64_t input_reads, uint64_t input_bytes);
+
 /* Execute and publish one step. Steps start at zero and advance in order. */
 int w5_pypto_rank_step(struct w5_pypto_rank *rank, uint64_t step,
     const uint32_t *prompt, size_t prompt_count);

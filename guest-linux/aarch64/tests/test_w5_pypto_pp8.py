@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -14,6 +15,27 @@ SPEC.loader.exec_module(demo)
 
 
 class W5PyPtoPP8Test(unittest.TestCase):
+    def test_dispatches_qwen38_mapped_pipeline_with_reference_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "full_network_core.py").touch()
+            args = SimpleNamespace(qwen38_workspace=root, qwen38_kernels=root, model=root,
+                                   gcc_toolchain=root, qwen38_qemu_source=root, open_euler_image=root,
+                                   qwen38_compiler_image="compiler", steps=2, guest_cpus=4, busybox=None,
+                                   prepare_only=False, prompt_ids="81378", expected_tokens="11,220", guest_memory=None,
+                                   hidden_input="copy-local")
+            with patch.object(demo.os, "geteuid", return_value=0), patch.object(demo, "run") as run:
+                demo.qwen38_demo(args)
+            calls = [call.args for call in run.call_args_list]
+            self.assertTrue(any("pack-weights" in call for call in calls))
+            self.assertTrue(any("check-tload" in call for call in calls))
+            launch = calls[-1]
+            self.assertIn("run-guests", launch)
+            for flag, value in (("--guest-memory", "24G"), ("--steps", "2"), ("--guest-cpus", "4"),
+                                ("--expected-tokens", "11,220"), ("--prompt-ids", "81378"),
+                                ("--hidden-input", "copy-local")):
+                self.assertEqual(launch[launch.index(flag) + 1], value)
+
     def test_uses_the_shared_pypto_submodule(self):
         pypto_url_keys = demo.git(
             demo.ROOT, "config", "--file", ".gitmodules", "--name-only", "--get-regexp",

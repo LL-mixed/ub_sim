@@ -68,6 +68,9 @@ fi
 
 w5_profile_default_w4_backend() {
   case "$1" in
+    qwen3_8_27b_pypto)
+      echo qwen38_pypto
+      ;;
     ""|qwen3_0_6b_decode|qwen3_14b_decode|qwen3_0_6b_engram_decode|qwen3_14b_engram_decode)
       echo qwen3_dense
       ;;
@@ -285,7 +288,7 @@ SIM_QWEN3_DECODE_ROUND_BARRIER_TIMEOUT_MS="${SIM_QWEN3_DECODE_ROUND_BARRIER_TIME
 SIM_QWEN3_RUNTIME_RANGE_WAIT_MS="${SIM_QWEN3_RUNTIME_RANGE_WAIT_MS:-}"
 SIM_W4_UAPI_COMPLETION_TIMEOUT_MS="${SIM_W4_UAPI_COMPLETION_TIMEOUT_MS:-900000}"
 SIM_W4_RESOURCE_ASSERTIONS="${SIM_W4_RESOURCE_ASSERTIONS:-0}"
-FATAL_GUEST_PATTERN="rcu_preempt|RCU grace-period|self-detected stall|detected stalls on CPUs/tasks|rx msg plen invalid|poller rx msg failed, ret=-22|timeout waiting completions|qwen3 .*missing|qwen3 .*mismatch|dispatch payload mismatch|linqu_llm_infer failed|Kernel panic|\\[w4_guest\\] fail"
+FATAL_GUEST_PATTERN="rcu_preempt|RCU grace-period|self-detected stall|detected stalls on CPUs/tasks|rx msg plen invalid|poller rx msg failed, ret=-22|timeout waiting completions|qwen3 .*missing|qwen3 .*mismatch|dispatch payload mismatch|linqu_llm_infer failed|pypto-serving failed|Kernel panic|\\[w4_guest\\] fail"
 FATAL_QEMU_PATTERN="SIM_DEC: cpu read failed|ub_link write failed|bounded write timed out|rx msg plen invalid|poller rx msg failed"
 
 ALL_IPS_CSV="${(j:,:)NODE_IPS}"
@@ -486,6 +489,14 @@ is_model_range_profile() {
 
 validate_w5_profile_runtime() {
   case "$SIM_UAPI_W5_PROFILE" in
+    qwen3_8_27b_pypto)
+      if [[ "$SIM_W5_CLUSTER_NODE_COUNT" != 8 || "$SIM_UAPI_W4_CHIPBACKEND_PROFILE" != qwen38_pypto ||
+            "$SIM_W5_MODEL_IO" != pypto_mapped || "$SIM_W5_GUEST_ENGINE" != openEuler ||
+            "$SIM_W5_MANAGED_SERVING" != 1 || -z "${SIM_W5_PYPTO_WORKER:-}" ]]; then
+        trace "FAIL: Qwen3.8-27B requires eight managed openEuler PyPTO ranks with mapped hidden input"
+        return 1
+      fi
+      ;;
     "")
       return 0
       ;;
@@ -612,6 +623,9 @@ validate_w5_managed_serving() {
   case "$SIM_W5_MODEL_IO" in
     bulk)
       ;;
+    pypto_mapped)
+      [[ "$SIM_UAPI_W5_PROFILE" == qwen3_8_27b_pypto ]] || return 1
+      ;;
     direct)
       if is_qwen3_dense_profile "$SIM_UAPI_W4_CHIPBACKEND_PROFILE"; then
         if [[ -z "$SIMPLER_QWEN3_PTO_RANGE_MANIFEST" ||
@@ -645,7 +659,7 @@ validate_w5_managed_serving() {
       return 1
       ;;
   esac
-  if [[ -z "$SIM_W5_MANAGED_ARTIFACT_FINGERPRINT" ||
+  if [[ "$SIM_W5_MODEL_IO" != pypto_mapped ]] && [[ -z "$SIM_W5_MANAGED_ARTIFACT_FINGERPRINT" ||
         "$SIM_W5_MANAGED_ARTIFACT_FINGERPRINT" == "0" ||
         "$SIM_W5_MANAGED_ARTIFACT_FINGERPRINT" == "0x0" ]]; then
     trace "FAIL: managed serving requires a nonzero SIM_W5_MANAGED_ARTIFACT_FINGERPRINT from sim-cli managed-model-provider-fingerprint"
@@ -1479,7 +1493,14 @@ run_llm_infer_once() {
   local rank_app=linqu_llm_infer
   if [ -n "\$SIM_W5_PYPTO_WORKER" ]; then
     rank_app=pypto-serving
-    "\$SIM_W5_PYPTO_WORKER" w5-rank --library /opt/ub_sim/libw5_pypto_rank.so
+    if [ "\$SIM_UAPI_W5_PROFILE" = qwen3_8_27b_pypto ]; then
+      set -a
+      . /work/runtime.env
+      set +a
+      "\$SIM_W5_PYPTO_WORKER" qwen38-pp8-run-stage --job "/work/jobs/\$LINQU_UB_ROLE.json"
+    else
+      "\$SIM_W5_PYPTO_WORKER" w5-rank --library /opt/ub_sim/libw5_pypto_rank.so
+    fi
   else
     /bin/linqu_llm_infer
   fi
@@ -2314,10 +2335,18 @@ build_w4_openEuler_initramfs() {
     gzip -dc "$base_initramfs" | cpio -id --quiet
   )
   if [[ -n "${SIM_W5_PYPTO_WORKER:-}" ]]; then
-    if [[ "$SIM_W5_MANAGED_SERVING" != 1 || "$SIM_W5_MODEL_IO" != bulk ||
-          "$SIM_UAPI_W5_PROFILE" != qwen3_14b_decode ||
-          "${SIM_W5_PYPTO_WORKER}" != "${SIM_GUEST_WORKSPACE:-}/pypto-worker" ||
-          ! -x "$SIM_W5_PYPTO_WORKER" || ! -s "${SIM_GUEST_WORKSPACE:-}/w5-worker.json" ]]; then
+    if [[ "$SIM_UAPI_W5_PROFILE" == qwen3_8_27b_pypto ]]; then
+      validate_w5_profile_runtime || return 1
+      if [[ "$SIM_W5_PYPTO_WORKER" != "${SIM_GUEST_WORKSPACE:-}/pypto-worker" ||
+            ! -x "$SIM_W5_PYPTO_WORKER" || ! -s "$SIM_GUEST_WORKSPACE/jobs/nodeH.json" ||
+            ! -s "$SIM_GUEST_WORKSPACE/runtime.env" ]]; then
+        trace "FAIL: incomplete Qwen3.8 PP8 workspace"
+        return 1
+      fi
+    elif [[ "$SIM_W5_MANAGED_SERVING" != 1 || "$SIM_W5_MODEL_IO" != bulk ||
+            "$SIM_UAPI_W5_PROFILE" != qwen3_14b_decode ||
+            "${SIM_W5_PYPTO_WORKER}" != "${SIM_GUEST_WORKSPACE:-}/pypto-worker" ||
+            ! -x "$SIM_W5_PYPTO_WORKER" || ! -s "${SIM_GUEST_WORKSPACE:-}/w5-worker.json" ]]; then
       trace "FAIL: PyPTO needs managed bulk Qwen3-14B and a workspace containing pypto-worker and w5-worker.json"
       return 1
     fi
@@ -2701,6 +2730,11 @@ emit_w5_inference_run_report() {
   local line
   local -a report_flags=()
   local report_parser="$SCRIPT_DIR/w5_inference_run_report.py"
+  if [[ "$SIM_UAPI_W5_PROFILE" == qwen3_8_27b_pypto ]]; then
+    [[ -s "$RUN_DIR/qwen38-pp8-evidence.json" ]] || return 1
+    trace "report: $RUN_DIR/qwen38-pp8-evidence.json"
+    return 0
+  fi
 
   if [[ -z "$SIM_UAPI_W5_PROFILE" ]]; then
     return 0
@@ -2762,6 +2796,16 @@ validate_node_log() {
     local expected_managed_steps="${SIM_W5_SERVING_DECODE_STEPS_TOTAL:-$SIM_QWEN3_GUEST_DECODE_STEPS}"
 
     assert_log_has "$log_file" "\\[w4guest8:initramfs\\] managed_service ready node=$((idx - 1)) .*allocation_policy=node-partitioned-kernel-probed" "$node_id managed service readiness" || return 1
+    if [[ "$SIM_UAPI_W5_PROFILE" == qwen3_8_27b_pypto ]]; then
+      local reads='[1-9][0-9]*' step
+      (( idx == 1 )) && reads=0
+      assert_log_has "$log_file" "stage qwen38_pp8_open node=$idx layers=\\[$((8*(idx-1))),$((8*idx))\\) nodes=8 control=mem_service data=obmm status=ok" "$node_id stage mapping" || return 1
+      for ((step=0; step<expected_managed_steps; step++)); do
+        assert_log_count "$log_file" "stage qwen38_pp8_published node=$idx step=$step layers=\\[$((8*(idx-1))),$((8*idx))\\) hidden_bytes=[1-9][0-9]* tload_reads=$reads tload_bytes=$reads terminal=$((idx==8)) .*status=ok" 1 "$node_id step $step" || return 1
+      done
+      assert_log_count "$log_file" "stage w5_managed_request_cleanup node=$idx steps=$expected_managed_steps allocations=$((8*expected_managed_steps)) .*live_objects=0 backing_bytes=0 address_bytes=0 export_mappings=0 import_mappings=0 live_refs=0 in_flight=0 quarantined_objects=0 quarantined_bytes=0 status=ok" 1 "$node_id cleanup" || return 1
+      return 0
+    fi
     if [[ "$SIM_W5_MODEL_IO" == "direct" ]]; then
       local direct_callable=3
       local direct_dispatch_path="mem_service_managed_callable3_direct"
@@ -3111,6 +3155,15 @@ emit_w4_run_summary() {
   local line
   local summary_parser="$SCRIPT_DIR/w4_guest_run_summary.py"
   local expected_steps="${SIM_W5_SERVING_DECODE_STEPS_TOTAL:-$SIM_QWEN3_GUEST_DECODE_STEPS}"
+  if [[ "$SIM_UAPI_W5_PROFILE" == qwen3_8_27b_pypto ]]; then
+    local -a reference=()
+    [[ -z "${SIM_QWEN38_EXPECTED_TOKENS:-}" ]] || reference=(--expected-tokens "$SIM_QWEN38_EXPECTED_TOKENS")
+    python3 "$SCRIPT_DIR/prepare_qwen38_pp8.py" verify --run-dir "$RUN_DIR" --steps "$expected_steps" \
+      --hidden-input "${SIM_QWEN38_HIDDEN_INPUT:-direct}" --report "$RUN_DIR/qwen38-pp8-evidence.json" "${reference[@]}" > "$summary_tmp" || return 1
+    mv "$summary_tmp" "$RUN_SUMMARY_FILE"
+    while IFS= read -r line; do trace "$line"; done < "$RUN_SUMMARY_FILE"
+    return 0
+  fi
 
   if [[ -n "$SIM_UAPI_W5_PROFILE" && -f "$SCRIPT_DIR/w5_inference_cluster_summary.py" ]]; then
     summary_parser="$SCRIPT_DIR/w5_inference_cluster_summary.py"

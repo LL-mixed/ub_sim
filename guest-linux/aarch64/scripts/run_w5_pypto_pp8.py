@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare and run the W5 PyPTO Serving Qwen3-14B pipeline demo."""
+"""Prepare and run an eight-node Qwen3-14B or Qwen3.8-27B PyPTO pipeline."""
 
 import argparse
 import fcntl
@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -216,16 +217,87 @@ def start(workspace, args, config):
         run(*sudo, "umount", mount)
 
 
+def qwen38_demo(args):
+    helper = SCRIPTS / "prepare_qwen38_pp8.py"
+    directory = args.qwen38_workspace.resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    if not args.qwen38_kernels or not (args.qwen38_kernels / "full_network_core.py").is_file():
+        raise ValueError("Qwen3.8 requires --qwen38-kernels pointing to the BF16 models/qwen3_8_27b source directory")
+    if args.steps < 1 or args.guest_cpus < 1:
+        raise ValueError("steps and guest CPU count must be positive")
+    sudo = [] if os.geteuid() == 0 else ["sudo", "-n"]
+    container = [*sudo, "docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                 "-e", "USER=modelrun", "-e", "HOME=/tmp", "-v", f"{ROOT}:/repo:ro",
+                 "-v", f"{args.qwen38_kernels.resolve()}:/kernel:ro",
+                 "-v", f"{args.model}:/model:ro", "-v", f"{directory}:/output", "-w", "/output",
+                 args.qwen38_compiler_image, "python3", "/repo/guest-linux/aarch64/scripts/prepare_qwen38_pp8.py"]
+    native = [sys.executable, str(helper)]
+    with (directory / ".launch.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Always validate checkpoint and model sources before using an existing pack.
+        run(*container, "compile", "--model", "/model", "--kernels", "/kernel", "--output", "/output")
+        run(*container, "pack-weights", "--model", "/model", "--kernels", "/kernel", "--output", "/output")
+        cxx = args.gcc_toolchain / "bin/aarch64-conda-linux-gnu-g++"
+        run(*native, "build-native", "--output", directory, "--cxx", cxx, "--jobs", "8")
+        run(*native, "check-tload", "--output", directory, "--cxx", cxx)
+        toolchain_lib = str(args.gcc_toolchain / "lib")
+        loader_path = os.pathsep.join(filter(None, (toolchain_lib, os.environ.get("LD_LIBRARY_PATH"))))
+        compiler_env = {**os.environ, "CXX": str(cxx), "LD_LIBRARY_PATH": loader_path}
+        run(*native, "build-runtime", "--output", directory, env=compiler_env)
+        if args.qwen38_qemu_source:
+            qemu = args.qwen38_qemu_source.resolve(strict=True)
+        else:
+            qemu = directory / "qemu"
+            if not qemu.exists():
+                with tempfile.TemporaryDirectory(dir=directory) as tmp:
+                    checkout = Path(tmp) / "qemu"
+                    run("git", "clone", "--quiet", "--shared", ROOT / QEMU, checkout)
+                    apply_source_patch(checkout, SOURCE_PATCHES / "qemu.patch")
+                    for sub in ("berkeley-softfloat-3", "berkeley-testfloat-3", "keycodemapdb", "dtc", "packagecache"):
+                        source = ROOT / QEMU / "subprojects" / sub
+                        dest = checkout / "subprojects" / sub
+                        if source.is_dir() and (not dest.exists() or not any(dest.iterdir())):
+                            shutil.copytree(source, dest, dirs_exist_ok=True)
+                    checkout.rename(qemu)
+        env = {**os.environ, "QEMU_UB_SOURCE_DIR": str(qemu), "QEMU_UB_BUILD_DIR": str(qemu / "build"),
+               "AARCH64_LINUX_CC": os.environ.get("AARCH64_LINUX_CC") or shutil.which("gcc") or "gcc"}
+        if args.busybox:
+            env["BUSYBOX"] = str(args.busybox)
+        run(SCRIPTS / "build_guest_artifacts.sh", cwd=SCRIPTS.parent, env=env)
+        if not args.qwen38_qemu_source or not os.access(qemu / "build/qemu-system-aarch64", os.X_OK):
+            run(SCRIPTS / "build_qemu_binary.sh", cwd=ROOT, env=env)
+        run("cargo", "build", "--release", "-p", "sim-cli", cwd=ROOT, env=env)
+        if not args.prepare_only:
+            command = [*native, "run-guests", "--output", directory, "--sim-cli", ROOT / "target/release/sim-cli",
+                       "--gcc-lib-dir", args.gcc_toolchain / "lib", "--qemu-source", qemu,
+                       "--disk", args.open_euler_image, "--steps", str(args.steps), "--prompt-ids", args.prompt_ids,
+                       "--guest-memory", args.guest_memory or "24G", "--guest-cpus", str(args.guest_cpus)]
+            if args.expected_tokens:
+                command.extend(("--expected-tokens", args.expected_tokens))
+            command.extend(("--hidden-input", args.hidden_input))
+            run(*(sudo + ["--preserve-env=PATH,AARCH64_LINUX_CC,BUSYBOX,LD_LIBRARY_PATH"] if sudo else []),
+                *command, env=env)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", required=True, type=Path, help="Full Qwen3-14B checkpoint directory")
+    parser.add_argument("--model", required=True, type=Path, help="Full Qwen3-14B or BF16 Qwen3.8-27B checkpoint")
+    parser.add_argument("--qwen38-kernels", type=Path, help="Qwen3.8 upstream models/qwen3_8_27b directory")
+    parser.add_argument("--qwen38-workspace", type=Path, default=ROOT / "out/w5-qwen38-pp8")
+    parser.add_argument("--qwen38-qemu-source", type=Path, help="Existing W5 KVM-patched QEMU source")
+    parser.add_argument("--qwen38-compiler-image", default="pypto-serving-pd:20261125-ca0ed96-lib9b2cc05-arm64")
+    parser.add_argument("--steps", type=int, default=2, help="Qwen3.8 generation steps")
+    parser.add_argument("--prompt-ids", default="81378", help="Qwen3.8 comma-separated prompt token IDs")
+    parser.add_argument("--expected-tokens", help="Qwen3.8 reference continuation for final validation")
+    parser.add_argument("--hidden-input", choices=("direct", "copy-local"), default="direct",
+                        help="Qwen3.8 PTO hidden tensor source on downstream ranks")
     parser.add_argument("--open-euler-image", required=True, type=Path, help="openEuler AArch64 qcow2 image")
     parser.add_argument("--gcc-toolchain", required=True, type=Path, help="Relocatable AArch64 GCC 15 prefix")
     parser.add_argument("--source-mirror", type=Path, help="Optional local Git mirrors at OWNER/REPO.git")
     parser.add_argument("--runtime-image", default=RUNTIME_IMAGE, help="openEuler AArch64 build image")
     parser.add_argument("--ptoas-wheel", type=Path, help="Optional local copy of the pinned official PTOAS wheel")
     parser.add_argument("--busybox", type=Path, help="Static AArch64 BusyBox for the guest build")
-    parser.add_argument("--guest-memory", default="80G")
+    parser.add_argument("--guest-memory", help="Per-guest RAM (Qwen3-14B 80G, Qwen3.8-27B 24G)")
     parser.add_argument("--guest-cpus", type=int, default=8)
     parser.add_argument("--prepare-only", action="store_true", help="Prepare dependencies without starting guests")
     args = parser.parse_args()
@@ -237,9 +309,16 @@ def main():
             if value is not None:
                 setattr(args, name, value.resolve(strict=True))
         if not args.open_euler_image.is_file() or not (args.model / "model.safetensors.index.json").is_file():
-            raise ValueError("provide an openEuler image and the full Qwen3-14B checkpoint")
+            raise ValueError("provide an openEuler image and a complete sharded model checkpoint")
         if not (args.gcc_toolchain / "bin/aarch64-conda-linux-gnu-g++").is_file():
             raise ValueError("the GCC prefix must contain bin/aarch64-conda-linux-gnu-g++")
+        config = json.loads((args.model / "config.json").read_text())
+        if config.get("model_type") == "qwen3_5" or args.qwen38_kernels:
+            qwen38_demo(args)
+            return 0
+        if args.steps != 2 or args.expected_tokens or args.prompt_ids != "81378" or args.hidden_input != "direct":
+            raise ValueError("--steps, --prompt-ids and --expected-tokens select Qwen3.8 validation inputs")
+        args.guest_memory = args.guest_memory or "80G"
         workspace = ROOT / "out/w5-pypto-pp8/workspace"
         workspace.parent.mkdir(parents=True, exist_ok=True)
         with (workspace.parent / "run.lock").open("a") as lock:

@@ -98,6 +98,16 @@ def idle_engram_timing(node_id, node_index, step, terminal_wait_ms):
 
 
 class W4GuestRunSummaryTest(unittest.TestCase):
+    def test_progress_reports_qwen38_token_only_after_terminal_publish(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/w4_guest_run_summary.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = "[w4_guest] stage qwen38_pp8_published"
+            Path(tmp, "nodeA_guest.log").write_text(f"{prefix} node=1 step=1 terminal=0 token=0 status=ok\n")
+            Path(tmp, "nodeH_guest.log").write_text(f"{prefix} node=8 step=0 terminal=1 token=11 status=ok\n")
+            result = subprocess.run([sys.executable, str(script), "--progress", tmp, "2", "1", "nodeA", "nodeH"],
+                                    check=True, capture_output=True, text=True)
+            self.assertIn("terminal_tokens=1/2 latest_token=step=0 token=11\n", result.stdout)
+
     def test_progress_counts_pass_with_interleaved_serial_output(self):
         script = (
             Path(__file__).resolve().parents[1]

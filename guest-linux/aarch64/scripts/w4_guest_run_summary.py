@@ -148,6 +148,8 @@ def parse_run_logs(run_dir, expected_steps, node_ids):
 
                 if (
                     "model_terminal_token_result_publish" in clean_line
+                    or (node_id == "nodeH" and clean_line.startswith("[w4_guest] stage qwen38_pp8_published ")
+                        and " terminal=1 " in clean_line and " status=ok" in clean_line)
                     or (
                         "model_terminal_logits_observation" in clean_line
                         and any(
@@ -158,7 +160,7 @@ def parse_run_logs(run_dir, expected_steps, node_ids):
                 ):
                     fields = parse_pairs(clean_line)
                     step = parse_int(fields.get("step"), None)
-                    if step is not None:
+                    if step is not None and "token" in fields:
                         fields["_log_node"] = node_id
                         fields["_piece"] = decode_piece(fields)
                         fields["_display_piece"] = display_piece(fields["_piece"])
@@ -633,13 +635,13 @@ def emit_progress(run_dir, expected_steps, elapsed_s, node_ids, output):
     if tokens:
         latest_step = max(tokens)
         fields = tokens[latest_step]
-        latest_token = (
-            f"step={latest_step} "
-            f"token={fields.get('token', '0')} "
-            f"piece={quote_text(fields.get('_display_piece', ''))} "
-            f"runner_up={fields.get('runner_up', '0')} "
-            f"margin_milli={fields.get('margin_milli', '0')}"
-        )
+        latest_token = f"step={latest_step} token={fields['token']}"
+        if any(key in fields for key in ("piece_word0", "runner_up", "margin_milli")):
+            latest_token += (
+                f" piece={quote_text(fields.get('_display_piece', ''))} "
+                f"runner_up={fields.get('runner_up', '0')} "
+                f"margin_milli={fields.get('margin_milli', '0')}"
+            )
 
     output.append(
         "progress: "
