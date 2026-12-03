@@ -36,6 +36,32 @@ ENV_FILE="$OUT_DIR/headless_four_node_env.${RUN_ID}.sh"
 
 NODE_IDS=(nodeA nodeB nodeC nodeD)
 NODE_IPS=(10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4)
+DEFAULT_PORT_CNA_MODE=independent
+
+usage() {
+  echo "Usage: launch_ub_four_node_headless.sh [--port-cna-mode shared|independent]"
+  echo "Default: $DEFAULT_PORT_CNA_MODE"
+}
+
+PORT_CNA_MODE="$DEFAULT_PORT_CNA_MODE"
+while (( $# )); do
+  case "$1" in
+    --port-cna-mode)
+      PORT_CNA_MODE="${2:-}"
+      case "$PORT_CNA_MODE" in
+        shared|independent) ;;
+        *) usage >&2; exit 2 ;;
+      esac
+      shift 2
+      ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+PORT_CNA_MACHINE_OPTION=""
+if [[ "$PORT_CNA_MODE" == independent ]]; then
+  PORT_CNA_MACHINE_OPTION=",ub-independent-port-cna=on"
+fi
 
 source "$SCRIPT_DIR/qemu_ub_common.sh"
 APPEND_EXTRA="$(ensure_sim_kernel_append_defaults "$APPEND_EXTRA")"
@@ -129,7 +155,7 @@ start_node() {
       SIM_UAPI_SCENARIO_CONFIG="$SIM_UAPI_SCENARIO_CONFIG" \
       "$QEMU_BIN" \
         -S \
-        -M virt,gic-version=3,its=on,ummu=on,ub-cluster-mode=on \
+        -M "virt,gic-version=3,its=on,ummu=on,ub-cluster-mode=on${PORT_CNA_MACHINE_OPTION}" \
         -cpu cortex-a57 \
         -smp "$QEMU_SMP" \
         -m "$QEMU_MEM" \
@@ -162,6 +188,10 @@ start_node() {
 need_cmd python3
 
 QEMU_BIN="$(ensure_qemu_ub_binary "$WORKSPACE_ROOT")"
+if [[ "$PORT_CNA_MODE" == independent && "$("$QEMU_BIN" -M virt,help)" != *ub-independent-port-cna* ]]; then
+  echo "Independent Port CNA needs a current QEMU build. Run scripts/build_qemu_binary.sh." >&2
+  exit 1
+fi
 ensure_ub_guest_artifacts "$ROOT_DIR" "$KERNEL_IMAGE" "$INITRAMFS_IMAGE"
 trap 'rc=$?; if (( rc != 0 )); then if [[ -x "$CLEANUP_SCRIPT" ]]; then "$CLEANUP_SCRIPT" >/dev/null 2>&1 || true; fi; ub_guest_boot_cleanup; fi' EXIT
 trap 'exit 130' INT
@@ -229,6 +259,7 @@ log "qemu_bin=$QEMU_BIN"
 log "qemu_mem=$QEMU_MEM"
 log "qemu_smp=$QEMU_SMP"
 log "topology=$TOPOLOGY_FILE"
+log "port_cna_mode=$PORT_CNA_MODE"
 log "append_extra=$APPEND_EXTRA"
 log "remote_memory_model_manifest=${REMOTE_MEMORY_MODEL_MANIFEST:-disabled}"
 log "async_load_model=${ASYNC_LOAD_MODEL:-disabled}"
@@ -255,7 +286,13 @@ done
 log "waiting for QMP sockets"
 for node_id in "${NODE_IDS[@]}"; do
   qmp_socket="$QMP_DIR/${node_id}.${SOCKET_SUFFIX}.sock"
+  pid_file="$OUT_DIR/ub_${node_id}.headless.${RUN_ID}.pid"
   while [[ ! -S "$qmp_socket" ]]; do
+    if ! kill -0 "$(cat "$pid_file")" 2>/dev/null; then
+      log "$node_id exited before QMP was ready"
+      tail -20 "$(dirname "$CONTROL_LOG")/${node_id}_qemu.log" >&2
+      exit 1
+    fi
     sleep 0.1
   done
   cont_qemu "$qmp_socket"

@@ -71,7 +71,7 @@ validate_qemu_log() {
   local node_id="$1"
   local qemu_log="$2"
 
-  assert_log_has "$qemu_log" "ub route table done ubcdev0 entry_num=7" \
+  assert_log_has "$qemu_log" "ub route table done ubcdev0 entry_num=10$" \
     "${node_id} route table entry count" || return 1
   assert_log_has "$qemu_log" "ub_fm: reconciled local fabric config for ubcdev0 cna=0x[0-9a-f]+ ports=3" \
     "${node_id} fm reconciled" || return 1

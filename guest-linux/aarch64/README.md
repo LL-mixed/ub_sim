@@ -345,6 +345,19 @@ Cleanup:
 - the launcher prints a per-run cleanup script under `out/`
 - running that script stops all four QEMU processes and removes the per-run QMP sockets
 
+## Four-Node Port CNA Mode
+
+`launch_ub_four_node_headless.sh` defaults to independent Port CNA addressing.
+Use `--port-cna-mode shared` to give each controller's ports its Primary CNA,
+including when using a custom topology without `port_cnas`.
+
+The four-node topology INI specifies `primary_cna` and a comma-separated
+`port_cnas` list for each controller. The list is ordered by port index.
+Independent mode validates that the controller and port addresses are unique
+within the fabric and fit the simulator's 16-bit control-plane CNA field.
+Use the QEMU binary built by `scripts/build_qemu_binary.sh`. With openEuler,
+`ub-smi` shows Port CNA in the local port table and Primary CNA in `ub-smi -q`.
+
 ## Manual App Order In tmux
 
 After `guest-linux/aarch64/scripts/launch_ub_dual_node_tmux.sh` boots both guests
