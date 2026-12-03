@@ -976,7 +976,7 @@ copy_module_if_present "$UBURMA_MODULE" "uburma.ko" 0
 copy_module_if_present "$UMMU_CORE_MODULE" "ummu-core.ko" 0
 copy_module_if_present "$UMMU_MODULE" "ummu.ko" 0
 
-for module_name in netfs fscache 9pnet 9pnet_virtio 9p; do
+for module_name in netfs fscache 9pnet 9pnet_virtio 9p failover net_failover virtio_net; do
   copy_module_if_present "" "${module_name}.ko" 0
 done
 

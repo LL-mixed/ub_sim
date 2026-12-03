@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UB Sim UMDK 与 OBMM 同集群共跑报告</title>
+<style>
+:root{color-scheme:light;--text:#142c3d;--muted:#4b6170;--line:#d5e0e5;--bg:#edf3f5;--nav:#145059;--pass:#125840;--pass-bg:#daf1e6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.65 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:1120px;padding:0 24px 48px;margin:0 auto}.banner{padding:42px 0 32px;background:#102d3a;color:#fff}.hero{max-width:1120px;padding:0 24px;margin:auto}.meta{color:#abd2d8;font-size:.95rem;margin:0 0 7px}.banner p:last-child{max-width:56rem;margin-bottom:0}h1{font-size:clamp(1.7rem,5vw,2.7rem);line-height:1.2;margin:0}h2{font-size:1.35rem;margin:0 0 12px}p{margin:.5em 0 1em}section{margin-top:20px;padding:24px;background:#fff;border:1px solid var(--line);border-radius:14px;scroll-margin-top:12px}a{color:var(--nav);font-weight:650}nav{display:flex;flex-wrap:wrap;gap:8px 18px;padding:16px 0 0}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap}thead{background:#e8f1f3}th small{display:block;color:var(--muted);font:normal .78rem ui-monospace,monospace}.scroll{overflow-x:auto}.pass{background:var(--pass-bg);color:var(--pass);border-radius:5px;padding:2px 8px;white-space:nowrap}.note{font-size:.92rem;color:var(--muted);margin:12px 0}details{border-top:1px solid var(--line);padding:9px 0 4px}summary{cursor:pointer;color:var(--nav);font-weight:650}.node-log{margin-left:12px}pre{overflow:auto;max-height:28rem;white-space:pre;padding:12px 16px;background:#f1f5f7;border-radius:8px;font-size:.82rem;line-height:1.5}code{background:#edf3f6;border-radius:4px;padding:.1em .3em;overflow-wrap:anywhere}ul{padding-left:1.5em;margin-bottom:0}li{margin:.45em 0}@media(max-width:640px){main,.hero{padding-left:12px;padding-right:12px}section{padding:16px}th,td{padding:8px}}@media print{body{background:#fff}.banner{background:#fff;color:var(--text);padding:0}.meta{color:var(--muted)}nav{display:none}section{padding:8px;border:0;break-inside:avoid}.scroll{overflow:visible}th,td{white-space:normal}}
+</style></head><body>
+<header class="banner"><div class="hero"><p class="meta">2026-12-03 · UB Sim 端到端验收</p>
+<h1>UMDK 与 OBMM 同集群共跑</h1><p>2、4、8 节点三组配置全部通过。每组只启动一套 openEuler guest，每个节点都同时运行官方 UMDK 样例和 OBMM Pool。三组共 14 个节点实例均观察到数据面重叠，两种 demo 均以退出码 0 结束。</p></div></header>
+<main><nav aria-label="报告目录"><a href="#results">验收总览</a><a href="#nodes-2">2 节点证据</a><a href="#nodes-4">4 节点证据</a><a href="#nodes-8">8 节点证据</a><a href="#method">复现与环境</a></nav>
+<section id="results"><h2>验收总览</h2>
+<div class="scroll"><table><thead><tr><th scope="col">集群配置</th><th scope="col">UMDK 端到端</th><th scope="col">OBMM 远端映射</th><th scope="col">数据面重叠</th><th scope="col">OBMM 每节点压测</th><th scope="col">结果</th></tr></thead><tbody><tr><th scope="row"><a href="#nodes-2">2 节点</a><small>ub_topology_two_node_v0.ini</small></th>
+    <td>1 / 1 对</td><td>2 / 2 个</td>
+    <td>2 / 2 节点</td><td>500 轮 / 20.13 秒</td>
+    <td><span class="pass">通过</span></td></tr>
+<tr><th scope="row"><a href="#nodes-4">4 节点</a><small>ub_topology_four_node_full_mesh.ini</small></th>
+    <td>2 / 2 对</td><td>12 / 12 个</td>
+    <td>4 / 4 节点</td><td>500 轮 / 20.25–20.27 秒</td>
+    <td><span class="pass">通过</span></td></tr>
+<tr><th scope="row"><a href="#nodes-8">8 节点</a><small>ub_topology_eight_node_full_mesh.ini</small></th>
+    <td>4 / 4 对</td><td>56 / 56 个</td>
+    <td>8 / 8 节点</td><td>500 轮 / 20.55–20.63 秒</td>
+    <td><span class="pass">通过</span></td></tr></tbody></table></div>
+<p class="note">压测时间为每组各 guest 报告的最小值和最大值，包含循环间隔。映射数量按有方向的导入计数。</p>
+<ul><li>UMDK 每对验证 160 字节远端 WRITE、READ 读回一致，以及双向 SEND 和原样例退出。每个节点参加一对。</li>
+<li>OBMM 每节点导出 512 MiB，导入其余所有节点的区域，校验所有 owner 的数据，然后对所有远端映射执行写入与同步。</li>
+<li>主机在所有节点开始 OBMM 写入循环后放行 UMDK 客户端。服务端的请求接收与响应完成、客户端的写入与响应接收，均须落在本节点的 OBMM 写入循环内。</li></ul></section>
+
+<section id="nodes-2" aria-labelledby="title-2">
+  <h2 id="title-2">2 节点集群</h2>
+  <p><code>ub_topology_two_node_v0.ini</code>。UMDK 配对为 nodeA ↔ nodeB。每节点导入 1 个远端映射，校验 2 个 owner，执行 500 轮远端写入。</p>
+  <div class="scroll"><table><thead><tr><th scope="col">节点</th><th scope="col">UMDK 角色</th><th scope="col">OBMM 开始</th><th scope="col">UMDK 数据面</th><th scope="col">OBMM 结束</th><th scope="col">退出码 UMDK / OBMM</th></tr></thead>
+  <tbody><tr><th scope="row">nodeA</th><td>服务端</td><td>3025</td><td>3037–3038</td><td>3046</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeB</th><td>客户端</td><td>3023</td><td>3035–3038</td><td>3041</td><td><span class="pass">0 / 0</span></td></tr>
+  </tbody></table></div>
+  <p class="note">行号取自各节点原始串口日志。在每行对应的节点上，UMDK 的实际传输落在 OBMM 远端写入循环的开始和结束之间。</p>
+  <details><summary>查看主机验收和 2 个节点的串口证据</summary><pre>[ub_common] using verified prebuilt QEMU binary: qemu-build/qemu-system-aarch64
+Cluster logs: native/guest-linux/aarch64/logs/umdk-obmm-2.fFbEcn
+Nodes: 2, UMDK pairs: 1, OBMM stress iterations: 500
+[ub_common] guest_engine=openEuler boot_image=native/guest-linux/aarch64/out/guest_boot.umdk-obmm-2.fFbEcn.PqMD7L/boot.cpio.gz disk=rootfs.qcow2
+OBMM stress started on every node. Starting the UMDK clients.
+UMDK PASS nodeB -&gt; nodeA: 160-byte write/read-back and bidirectional send
+CO-RUN PASS nodeA: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeB: OBMM verified all owners and overlapped UMDK traffic
+CLUSTER PASS nodes=2 umdk_pairs=1 obmm_nodes=2 overlap_nodes=2</pre>
+    <details class="node-log"><summary>nodeA 串口日志节选</summary><pre>742  Welcome to openEuler 24.03 (LTS-SP2)!
+2996  [umdk] ready node=nodeA device=udma0 management=192.0.2.1
+2997  [umdk] server pid=315
+2999  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3015  [ub_obmm_pool] import_all -&gt; ok remote_slots=1
+3016  [ub_obmm_pool] pool ready -&gt; ok nodes=2 local_export_mb=512 aggregate_export_mb=1024
+3018  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3021  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3024  [ub_obmm_pool] pool rounds -&gt; ok count=2
+3025  [ub_obmm_pool] stress start iters=500 remote_slots=1
+3026  [ub_obmm_pool] stress pause_us=40000
+3027  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3037  Msg received: Send message from user 312 at offset 160
+3038  Msg received: Send response from server 315 at offset 160
+3045  [umdk] server exited successfully
+3046  [ub_obmm_pool] stress done iters=500 remote_slots=1 total_mb=2.0 elapsed_ms=20128 throughput=0.1 MB/s
+3047  [ub_obmm_pool] stress barrier -&gt; ok count=2
+3048  [ub_obmm_pool] pass
+3055  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeB 串口日志节选</summary><pre>742  Welcome to openEuler 24.03 (LTS-SP2)!
+2996  [umdk] ready node=nodeB device=udma0 management=192.0.2.2
+2998  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3013  [ub_obmm_pool] import_all -&gt; ok remote_slots=1
+3014  [ub_obmm_pool] pool ready -&gt; ok nodes=2 local_export_mb=512 aggregate_export_mb=1024
+3015  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3019  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3022  [ub_obmm_pool] pool rounds -&gt; ok count=2
+3023  [ub_obmm_pool] stress start iters=500 remote_slots=1
+3024  [ub_obmm_pool] stress pause_us=40000
+3025  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3035  Msg write: hello,this is user 312
+3036  Msg read: hello,this is user 312
+3037  Msg sent: Send message from user 312
+3038  Response received: Send response from server 315 at offset 160
+3040  [umdk] client exited successfully
+3041  [ub_obmm_pool] stress done iters=500 remote_slots=1 total_mb=2.0 elapsed_ms=20129 throughput=0.1 MB/s
+3042  [ub_obmm_pool] stress barrier -&gt; ok count=2
+3043  [ub_obmm_pool] pass
+3050  [co-run] exit umdk=0 obmm=0</pre></details>
+  </details>
+</section>
+
+<section id="nodes-4" aria-labelledby="title-4">
+  <h2 id="title-4">4 节点集群</h2>
+  <p><code>ub_topology_four_node_full_mesh.ini</code>。UMDK 配对为 nodeA ↔ nodeD、nodeB ↔ nodeC。每节点导入 3 个远端映射，校验 4 个 owner，执行 500 轮远端写入。</p>
+  <div class="scroll"><table><thead><tr><th scope="col">节点</th><th scope="col">UMDK 角色</th><th scope="col">OBMM 开始</th><th scope="col">UMDK 数据面</th><th scope="col">OBMM 结束</th><th scope="col">退出码 UMDK / OBMM</th></tr></thead>
+  <tbody><tr><th scope="row">nodeA</th><td>服务端</td><td>3060</td><td>3069–3070</td><td>3077</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeB</th><td>服务端</td><td>3060</td><td>3069–3070</td><td>3077</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeC</th><td>客户端</td><td>3053</td><td>3065–3068</td><td>3071</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeD</th><td>客户端</td><td>3053</td><td>3065–3068</td><td>3071</td><td><span class="pass">0 / 0</span></td></tr>
+  </tbody></table></div>
+  <p class="note">行号取自各节点原始串口日志。在每行对应的节点上，UMDK 的实际传输落在 OBMM 远端写入循环的开始和结束之间。</p>
+  <details><summary>查看主机验收和 4 个节点的串口证据</summary><pre>[ub_common] using verified prebuilt QEMU binary: qemu-build/qemu-system-aarch64
+Cluster logs: native/guest-linux/aarch64/logs/umdk-obmm-4.3hcAjR
+Nodes: 4, UMDK pairs: 2, OBMM stress iterations: 500
+[ub_common] guest_engine=openEuler boot_image=native/guest-linux/aarch64/out/guest_boot.umdk-obmm-4.3hcAjR.6toLfl/boot.cpio.gz disk=rootfs.qcow2
+OBMM stress started on every node. Starting the UMDK clients.
+UMDK PASS nodeD -&gt; nodeA: 160-byte write/read-back and bidirectional send
+UMDK PASS nodeC -&gt; nodeB: 160-byte write/read-back and bidirectional send
+CO-RUN PASS nodeA: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeB: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeC: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeD: OBMM verified all owners and overlapped UMDK traffic
+CLUSTER PASS nodes=4 umdk_pairs=2 obmm_nodes=4 overlap_nodes=4</pre>
+    <details class="node-log"><summary>nodeA 串口日志节选</summary><pre>744  Welcome to openEuler 24.03 (LTS-SP2)!
+3006  [umdk] ready node=nodeA device=udma0 management=192.0.2.1
+3008  [umdk] server pid=313
+3009  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3037  [ub_obmm_pool] import_all -&gt; ok remote_slots=3
+3042  [ub_obmm_pool] pool ready -&gt; ok nodes=4 local_export_mb=512 aggregate_export_mb=2048
+3044  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3049  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3052  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3056  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3059  [ub_obmm_pool] pool rounds -&gt; ok count=4
+3060  [ub_obmm_pool] stress start iters=500 remote_slots=3
+3061  [ub_obmm_pool] stress pause_us=40000
+3062  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3069  Msg received: Send message from user 312 at offset 160
+3070  Msg received: Send response from server 313 at offset 160
+3076  [umdk] server exited successfully
+3077  [ub_obmm_pool] stress done iters=500 remote_slots=3 total_mb=5.9 elapsed_ms=20270 throughput=0.3 MB/s
+3078  [ub_obmm_pool] stress barrier -&gt; ok count=4
+3079  [ub_obmm_pool] pass
+3096  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeB 串口日志节选</summary><pre>744  Welcome to openEuler 24.03 (LTS-SP2)!
+3006  [umdk] ready node=nodeB device=udma0 management=192.0.2.2
+3007  [umdk] server pid=314
+3009  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3037  [ub_obmm_pool] import_all -&gt; ok remote_slots=3
+3038  [ub_obmm_pool] pool ready -&gt; ok nodes=4 local_export_mb=512 aggregate_export_mb=2048
+3043  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3047  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3052  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3055  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3059  [ub_obmm_pool] pool rounds -&gt; ok count=4
+3060  [ub_obmm_pool] stress start iters=500 remote_slots=3
+3061  [ub_obmm_pool] stress pause_us=40000
+3062  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3069  Msg received: Send message from user 312 at offset 160
+3070  Msg received: Send response from server 314 at offset 160
+3076  [umdk] server exited successfully
+3077  [ub_obmm_pool] stress done iters=500 remote_slots=3 total_mb=5.9 elapsed_ms=20263 throughput=0.3 MB/s
+3078  [ub_obmm_pool] stress barrier -&gt; ok count=4
+3079  [ub_obmm_pool] pass
+3096  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeC 串口日志节选</summary><pre>744  Welcome to openEuler 24.03 (LTS-SP2)!
+3006  [umdk] ready node=nodeC device=udma0 management=192.0.2.3
+3008  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3035  [ub_obmm_pool] import_all -&gt; ok remote_slots=3
+3036  [ub_obmm_pool] pool ready -&gt; ok nodes=4 local_export_mb=512 aggregate_export_mb=2048
+3037  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3040  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3044  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3049  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3052  [ub_obmm_pool] pool rounds -&gt; ok count=4
+3053  [ub_obmm_pool] stress start iters=500 remote_slots=3
+3054  [ub_obmm_pool] stress pause_us=40000
+3055  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3065  Msg write: hello,this is user 312
+3066  Msg read: hello,this is user 312
+3067  Msg sent: Send message from user 312
+3068  Response received: Send response from server 314 at offset 160
+3070  [umdk] client exited successfully
+3071  [ub_obmm_pool] stress done iters=500 remote_slots=3 total_mb=5.9 elapsed_ms=20255 throughput=0.3 MB/s
+3072  [ub_obmm_pool] stress barrier -&gt; ok count=4
+3073  [ub_obmm_pool] pass
+3090  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeD 串口日志节选</summary><pre>744  Welcome to openEuler 24.03 (LTS-SP2)!
+3006  [umdk] ready node=nodeD device=udma0 management=192.0.2.4
+3008  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3035  [ub_obmm_pool] import_all -&gt; ok remote_slots=3
+3036  [ub_obmm_pool] pool ready -&gt; ok nodes=4 local_export_mb=512 aggregate_export_mb=2048
+3037  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3040  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3043  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3047  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3052  [ub_obmm_pool] pool rounds -&gt; ok count=4
+3053  [ub_obmm_pool] stress start iters=500 remote_slots=3
+3054  [ub_obmm_pool] stress pause_us=40000
+3055  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3065  Msg write: hello,this is user 312
+3066  Msg read: hello,this is user 312
+3067  Msg sent: Send message from user 312
+3068  Response received: Send response from server 313 at offset 160
+3070  [umdk] client exited successfully
+3071  [ub_obmm_pool] stress done iters=500 remote_slots=3 total_mb=5.9 elapsed_ms=20265 throughput=0.3 MB/s
+3072  [ub_obmm_pool] stress barrier -&gt; ok count=4
+3073  [ub_obmm_pool] pass
+3090  [co-run] exit umdk=0 obmm=0</pre></details>
+  </details>
+</section>
+
+<section id="nodes-8" aria-labelledby="title-8">
+  <h2 id="title-8">8 节点集群</h2>
+  <p><code>ub_topology_eight_node_full_mesh.ini</code>。UMDK 配对为 nodeA ↔ nodeH、nodeB ↔ nodeG、nodeC ↔ nodeF、nodeD ↔ nodeE。每节点导入 7 个远端映射，校验 8 个 owner，执行 500 轮远端写入。</p>
+  <div class="scroll"><table><thead><tr><th scope="col">节点</th><th scope="col">UMDK 角色</th><th scope="col">OBMM 开始</th><th scope="col">UMDK 数据面</th><th scope="col">OBMM 结束</th><th scope="col">退出码 UMDK / OBMM</th></tr></thead>
+  <tbody><tr><th scope="row">nodeA</th><td>服务端</td><td>3208</td><td>3218–3219</td><td>3226</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeB</th><td>服务端</td><td>3209</td><td>3218–3219</td><td>3226</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeC</th><td>服务端</td><td>3209</td><td>3218–3219</td><td>3227</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeD</th><td>服务端</td><td>3208</td><td>3218–3219</td><td>3226</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeE</th><td>客户端</td><td>3201</td><td>3213–3216</td><td>3219</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeF</th><td>客户端</td><td>3201</td><td>3213–3216</td><td>3219</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeG</th><td>客户端</td><td>3201</td><td>3213–3216</td><td>3219</td><td><span class="pass">0 / 0</span></td></tr>
+<tr><th scope="row">nodeH</th><td>客户端</td><td>3201</td><td>3213–3216</td><td>3219</td><td><span class="pass">0 / 0</span></td></tr>
+  </tbody></table></div>
+  <p class="note">行号取自各节点原始串口日志。在每行对应的节点上，UMDK 的实际传输落在 OBMM 远端写入循环的开始和结束之间。</p>
+  <details><summary>查看主机验收和 8 个节点的串口证据</summary><pre>[ub_common] using verified prebuilt QEMU binary: qemu-build/qemu-system-aarch64
+Cluster logs: native/guest-linux/aarch64/logs/umdk-obmm-8.00El8o
+Nodes: 8, UMDK pairs: 4, OBMM stress iterations: 500
+[ub_common] guest_engine=openEuler boot_image=native/guest-linux/aarch64/out/guest_boot.umdk-obmm-8.00El8o.r0ZpAm/boot.cpio.gz disk=rootfs.qcow2
+OBMM stress started on every node. Starting the UMDK clients.
+UMDK PASS nodeH -&gt; nodeA: 160-byte write/read-back and bidirectional send
+UMDK PASS nodeG -&gt; nodeB: 160-byte write/read-back and bidirectional send
+UMDK PASS nodeF -&gt; nodeC: 160-byte write/read-back and bidirectional send
+UMDK PASS nodeE -&gt; nodeD: 160-byte write/read-back and bidirectional send
+CO-RUN PASS nodeA: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeB: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeC: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeD: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeE: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeF: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeG: OBMM verified all owners and overlapped UMDK traffic
+CO-RUN PASS nodeH: OBMM verified all owners and overlapped UMDK traffic
+CLUSTER PASS nodes=8 umdk_pairs=4 obmm_nodes=8 overlap_nodes=8</pre>
+    <details class="node-log"><summary>nodeA 串口日志节选</summary><pre>820  Welcome to openEuler 24.03 (LTS-SP2)!
+3115  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3117  [umdk] ready node=nodeA device=udma0 management=192.0.2.1
+3118  [umdk] server pid=314
+3169  [ub_obmm_pool] import_all -&gt; ok remote_slots=7
+3170  [ub_obmm_pool] pool ready -&gt; ok nodes=8 local_export_mb=512 aggregate_export_mb=4096
+3176  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3185  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3188  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3191  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3194  [ub_obmm_pool] round verify owner=5 -&gt; ok slot=5
+3198  [ub_obmm_pool] round verify owner=6 -&gt; ok slot=6
+3201  [ub_obmm_pool] round verify owner=7 -&gt; ok slot=7
+3204  [ub_obmm_pool] round verify owner=8 -&gt; ok slot=8
+3207  [ub_obmm_pool] pool rounds -&gt; ok count=8
+3208  [ub_obmm_pool] stress start iters=500 remote_slots=7
+3209  [ub_obmm_pool] stress pause_us=40000
+3210  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3218  Msg received: Send message from user 313 at offset 160
+3219  Msg received: Send response from server 314 at offset 160
+3225  [umdk] server exited successfully
+3226  [ub_obmm_pool] stress done iters=500 remote_slots=7 total_mb=13.7 elapsed_ms=20633 throughput=0.7 MB/s
+3227  [ub_obmm_pool] stress barrier -&gt; ok count=8
+3228  [ub_obmm_pool] pass
+3265  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeB 串口日志节选</summary><pre>820  Welcome to openEuler 24.03 (LTS-SP2)!
+3114  [umdk] ready node=nodeB device=udma0 management=192.0.2.2
+3116  [umdk] server pid=312
+3117  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3169  [ub_obmm_pool] import_all -&gt; ok remote_slots=7
+3170  [ub_obmm_pool] pool ready -&gt; ok nodes=8 local_export_mb=512 aggregate_export_mb=4096
+3175  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3179  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3188  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3191  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3195  [ub_obmm_pool] round verify owner=5 -&gt; ok slot=5
+3198  [ub_obmm_pool] round verify owner=6 -&gt; ok slot=6
+3201  [ub_obmm_pool] round verify owner=7 -&gt; ok slot=7
+3204  [ub_obmm_pool] round verify owner=8 -&gt; ok slot=8
+3208  [ub_obmm_pool] pool rounds -&gt; ok count=8
+3209  [ub_obmm_pool] stress start iters=500 remote_slots=7
+3210  [ub_obmm_pool] stress pause_us=40000
+3211  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3218  Msg received: Send message from user 313 at offset 160
+3219  Msg received: Send response from server 312 at offset 160
+3225  [umdk] server exited successfully
+3226  [ub_obmm_pool] stress done iters=500 remote_slots=7 total_mb=13.7 elapsed_ms=20594 throughput=0.7 MB/s
+3227  [ub_obmm_pool] stress barrier -&gt; ok count=8
+3228  [ub_obmm_pool] pass
+3265  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeC 串口日志节选</summary><pre>820  Welcome to openEuler 24.03 (LTS-SP2)!
+3115  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3117  [umdk] ready node=nodeC device=udma0 management=192.0.2.3
+3118  [umdk] server pid=313
+3173  [ub_obmm_pool] import_all -&gt; ok remote_slots=7
+3174  [ub_obmm_pool] pool ready -&gt; ok nodes=8 local_export_mb=512 aggregate_export_mb=4096
+3175  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3178  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3183  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3192  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3195  [ub_obmm_pool] round verify owner=5 -&gt; ok slot=5
+3198  [ub_obmm_pool] round verify owner=6 -&gt; ok slot=6
+3201  [ub_obmm_pool] round verify owner=7 -&gt; ok slot=7
+3205  [ub_obmm_pool] round verify owner=8 -&gt; ok slot=8
+3208  [ub_obmm_pool] pool rounds -&gt; ok count=8
+3209  [ub_obmm_pool] stress start iters=500 remote_slots=7
+3210  [ub_obmm_pool] stress pause_us=40000
+3211  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3218  Msg received: Send message from user 314 at offset 160
+3219  Msg received: Send response from server 313 at offset 160
+3226  [umdk] server exited successfully
+3227  [ub_obmm_pool] stress done iters=500 remote_slots=7 total_mb=13.7 elapsed_ms=20594 throughput=0.7 MB/s
+3228  [ub_obmm_pool] stress barrier -&gt; ok count=8
+3229  [ub_obmm_pool] pass
+3266  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeD 串口日志节选</summary><pre>820  Welcome to openEuler 24.03 (LTS-SP2)!
+3115  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3117  [umdk] ready node=nodeD device=udma0 management=192.0.2.4
+3118  [umdk] server pid=312
+3169  [ub_obmm_pool] import_all -&gt; ok remote_slots=7
+3170  [ub_obmm_pool] pool ready -&gt; ok nodes=8 local_export_mb=512 aggregate_export_mb=4096
+3175  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3178  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3181  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3185  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3195  [ub_obmm_pool] round verify owner=5 -&gt; ok slot=5
+3198  [ub_obmm_pool] round verify owner=6 -&gt; ok slot=6
+3201  [ub_obmm_pool] round verify owner=7 -&gt; ok slot=7
+3204  [ub_obmm_pool] round verify owner=8 -&gt; ok slot=8
+3207  [ub_obmm_pool] pool rounds -&gt; ok count=8
+3208  [ub_obmm_pool] stress start iters=500 remote_slots=7
+3209  [ub_obmm_pool] stress pause_us=40000
+3210  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3218  Msg received: Send message from user 312 at offset 160
+3219  Msg received: Send response from server 312 at offset 160
+3225  [umdk] server exited successfully
+3226  [ub_obmm_pool] stress done iters=500 remote_slots=7 total_mb=13.7 elapsed_ms=20557 throughput=0.7 MB/s
+3227  [ub_obmm_pool] stress barrier -&gt; ok count=8
+3228  [ub_obmm_pool] pass
+3265  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeE 串口日志节选</summary><pre>820  Welcome to openEuler 24.03 (LTS-SP2)!
+3115  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3117  [umdk] ready node=nodeE device=udma0 management=192.0.2.5
+3167  [ub_obmm_pool] import_all -&gt; ok remote_slots=7
+3168  [ub_obmm_pool] pool ready -&gt; ok nodes=8 local_export_mb=512 aggregate_export_mb=4096
+3169  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3172  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3175  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3178  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3182  [ub_obmm_pool] round verify owner=5 -&gt; ok slot=5
+3191  [ub_obmm_pool] round verify owner=6 -&gt; ok slot=6
+3194  [ub_obmm_pool] round verify owner=7 -&gt; ok slot=7
+3197  [ub_obmm_pool] round verify owner=8 -&gt; ok slot=8
+3200  [ub_obmm_pool] pool rounds -&gt; ok count=8
+3201  [ub_obmm_pool] stress start iters=500 remote_slots=7
+3202  [ub_obmm_pool] stress pause_us=40000
+3203  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3213  Msg write: hello,this is user 312
+3214  Msg read: hello,this is user 312
+3215  Msg sent: Send message from user 312
+3216  Response received: Send response from server 312 at offset 160
+3218  [umdk] client exited successfully
+3219  [ub_obmm_pool] stress done iters=500 remote_slots=7 total_mb=13.7 elapsed_ms=20557 throughput=0.7 MB/s
+3220  [ub_obmm_pool] stress barrier -&gt; ok count=8
+3221  [ub_obmm_pool] pass
+3258  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeF 串口日志节选</summary><pre>820  Welcome to openEuler 24.03 (LTS-SP2)!
+3115  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3117  [umdk] ready node=nodeF device=udma0 management=192.0.2.6
+3167  [ub_obmm_pool] import_all -&gt; ok remote_slots=7
+3168  [ub_obmm_pool] pool ready -&gt; ok nodes=8 local_export_mb=512 aggregate_export_mb=4096
+3169  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3172  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3175  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3178  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3181  [ub_obmm_pool] round verify owner=5 -&gt; ok slot=5
+3185  [ub_obmm_pool] round verify owner=6 -&gt; ok slot=6
+3194  [ub_obmm_pool] round verify owner=7 -&gt; ok slot=7
+3197  [ub_obmm_pool] round verify owner=8 -&gt; ok slot=8
+3200  [ub_obmm_pool] pool rounds -&gt; ok count=8
+3201  [ub_obmm_pool] stress start iters=500 remote_slots=7
+3202  [ub_obmm_pool] stress pause_us=40000
+3203  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3213  Msg write: hello,this is user 314
+3214  Msg read: hello,this is user 314
+3215  Msg sent: Send message from user 314
+3216  Response received: Send response from server 313 at offset 160
+3218  [umdk] client exited successfully
+3219  [ub_obmm_pool] stress done iters=500 remote_slots=7 total_mb=13.7 elapsed_ms=20586 throughput=0.7 MB/s
+3220  [ub_obmm_pool] stress barrier -&gt; ok count=8
+3221  [ub_obmm_pool] pass
+3258  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeG 串口日志节选</summary><pre>820  Welcome to openEuler 24.03 (LTS-SP2)!
+3115  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3117  [umdk] ready node=nodeG device=udma0 management=192.0.2.7
+3167  [ub_obmm_pool] import_all -&gt; ok remote_slots=7
+3168  [ub_obmm_pool] pool ready -&gt; ok nodes=8 local_export_mb=512 aggregate_export_mb=4096
+3169  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3172  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3175  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3178  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3181  [ub_obmm_pool] round verify owner=5 -&gt; ok slot=5
+3184  [ub_obmm_pool] round verify owner=6 -&gt; ok slot=6
+3188  [ub_obmm_pool] round verify owner=7 -&gt; ok slot=7
+3197  [ub_obmm_pool] round verify owner=8 -&gt; ok slot=8
+3200  [ub_obmm_pool] pool rounds -&gt; ok count=8
+3201  [ub_obmm_pool] stress start iters=500 remote_slots=7
+3202  [ub_obmm_pool] stress pause_us=40000
+3203  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3213  Msg write: hello,this is user 313
+3214  Msg read: hello,this is user 313
+3215  Msg sent: Send message from user 313
+3216  Response received: Send response from server 312 at offset 160
+3218  [umdk] client exited successfully
+3219  [ub_obmm_pool] stress done iters=500 remote_slots=7 total_mb=13.7 elapsed_ms=20554 throughput=0.7 MB/s
+3220  [ub_obmm_pool] stress barrier -&gt; ok count=8
+3221  [ub_obmm_pool] pass
+3258  [co-run] exit umdk=0 obmm=0</pre></details>
+<details class="node-log"><summary>nodeH 串口日志节选</summary><pre>820  Welcome to openEuler 24.03 (LTS-SP2)!
+3115  [ub_obmm_pool] export -&gt; ok mem_id=1 uba=0xffffe0000000 token=96 size=512MB
+3117  [umdk] ready node=nodeH device=udma0 management=192.0.2.8
+3167  [ub_obmm_pool] import_all -&gt; ok remote_slots=7
+3168  [ub_obmm_pool] pool ready -&gt; ok nodes=8 local_export_mb=512 aggregate_export_mb=4096
+3169  [ub_obmm_pool] round verify owner=1 -&gt; ok slot=1
+3172  [ub_obmm_pool] round verify owner=2 -&gt; ok slot=2
+3175  [ub_obmm_pool] round verify owner=3 -&gt; ok slot=3
+3178  [ub_obmm_pool] round verify owner=4 -&gt; ok slot=4
+3181  [ub_obmm_pool] round verify owner=5 -&gt; ok slot=5
+3184  [ub_obmm_pool] round verify owner=6 -&gt; ok slot=6
+3187  [ub_obmm_pool] round verify owner=7 -&gt; ok slot=7
+3191  [ub_obmm_pool] round verify owner=8 -&gt; ok slot=8
+3200  [ub_obmm_pool] pool rounds -&gt; ok count=8
+3201  [ub_obmm_pool] stress start iters=500 remote_slots=7
+3202  [ub_obmm_pool] stress pause_us=40000
+3203  [ub_obmm_pool] stress bytes_per_remote_slot=4096
+3213  Msg write: hello,this is user 313
+3214  Msg read: hello,this is user 313
+3215  Msg sent: Send message from user 313
+3216  Response received: Send response from server 314 at offset 160
+3218  [umdk] client exited successfully
+3219  [ub_obmm_pool] stress done iters=500 remote_slots=7 total_mb=13.7 elapsed_ms=20586 throughput=0.7 MB/s
+3220  [ub_obmm_pool] stress barrier -&gt; ok count=8
+3221  [ub_obmm_pool] pass
+3258  [co-run] exit umdk=0 obmm=0</pre></details>
+  </details>
+</section>
+<section id="method"><h2>复现与环境</h2>
+  <p>在 AArch64 验证机使用带 UB 补丁的 QEMU 和同一 openEuler 24.03 LTS SP2 基础镜像，每节点 4 vCPU、8 GiB，使用独立 qcow2 overlay。UMDK 与 libummu 使用下方记录的上游源码构建。UMDK 的 virtio-net 连接用于交换元数据，样例传输与 OBMM 远端映射共用模拟 UB 拓扑。</p>
+  <pre>guest-linux/aarch64/scripts/build_umdk_guest_bundle.sh
+guest-linux/aarch64/scripts/build_guest_artifacts.sh
+guest-linux/aarch64/scripts/build_qemu_binary.sh --with-obmm-tests
+guest-linux/aarch64/scripts/run_ub_demo.sh \
+  --guest-engine openEuler --open-euler-disk-image /path/to/rootfs.qcow2 \
+  -- run_ub_umdk_obmm_cluster.sh --nodes 2 --use-prebuilt-qemu</pre>
+  <p>分别用 <code>--nodes 4</code> 和 <code>--nodes 8</code> 复跑其余配置。使用 <code>build_guest_artifacts.sh</code> 更新包含 OBMM Pool 的 guest 归档。</p>
+  <p>首轮 2 节点采用 4,000 轮、无间隔的 OBMM 写入，OBMM 完成，UMDK 等待响应超时。8 节点在有间隔但每个映射仍触达 64 KiB 的配置中，出现 UMDK READ 完成超时。缩短为单轮后，4 对 UMDK 均通过，但 OBMM 较早结束，未通过重叠判据。正式功能验收的三个规模使用相同参数，每轮触达每个远端映射的 4 KiB 范围，循环之间间隔 40 ms。更重并发负载下的超时仍有待单独定位。</p>
+  <details><summary>查看前序超时和串行运行对照</summary><pre>[ub_obmm_pool] stress start iters=4000 remote_slots=1
+[ub_obmm_pool] stress done iters=4000 remote_slots=1 total_mb=250.0 elapsed_ms=16598 throughput=15.1 MB/s
+[ub_obmm_pool] pass
+Failed to poll jfc for send, cr_status:0, cr_ret = -1
+[co-run] exit umdk=255 obmm=0
+
+[ub_obmm_pool] stress start iters=500 remote_slots=7
+[ub_obmm_pool] stress pause_us=40000
+Msg write: hello,this is user 311
+Failed to poll jfc for read, cr_status:0,
+[umdk] failed exit=255
+
+[ub_common] using verified prebuilt QEMU binary: qemu-build/qemu-system-aarch64
+Cluster logs: native/guest-linux/aarch64/logs/umdk-obmm-8.15GWD3
+Nodes: 8, UMDK pairs: 4, OBMM stress iterations: 1
+[ub_common] guest_engine=openEuler boot_image=native/guest-linux/aarch64/out/guest_boot.umdk-obmm-8.15GWD3.nZaxX2/boot.cpio.gz disk=rootfs.qcow2
+OBMM stress started on every node. Starting the UMDK clients.
+UMDK PASS nodeH -&gt; nodeA: 160-byte write/read-back and bidirectional send
+UMDK PASS nodeG -&gt; nodeB: 160-byte write/read-back and bidirectional send
+UMDK PASS nodeF -&gt; nodeC: 160-byte write/read-back and bidirectional send
+UMDK PASS nodeE -&gt; nodeD: 160-byte write/read-back and bidirectional send
+OBMM or overlap evidence failed for nodeA. Inspect native/guest-linux/aarch64/logs/umdk-obmm-8.15GWD3/nodeA.guest.log.</pre></details>
+  <p>8 节点首轮实际只有 3 个 UB 端口，端口 3–6 无法建立路由，OBMM 元数据交换停滞。重跑时启动器给每节点配置 7 个 UB 端口，OBMM 导入覆盖全部 56 个有向远端映射。</p>
+  <details><summary>查看 8 节点两轮的 QEMU 端口日志</summary><pre>virt ubc: port_num=3
+ub_fm: ub_connect_device_port_remote failed for ubcdev0:6
+
+nodeA.qemu.log:virt ubc: port_num=7
+nodeB.qemu.log:virt ubc: port_num=7
+nodeC.qemu.log:virt ubc: port_num=7
+nodeD.qemu.log:virt ubc: port_num=7
+nodeE.qemu.log:virt ubc: port_num=7
+nodeF.qemu.log:virt ubc: port_num=7
+nodeG.qemu.log:virt ubc: port_num=7
+nodeH.qemu.log:virt ubc: port_num=7</pre></details>
+  <p>Guest 全量回归运行 770 个测试，结果为 OK。QEMU 的 UB、GSVA 和 OBMM 相关单元测试通过 55 个，独立双节点 UMDK 同样通过。本次 Rust workspace 回归在 sim-uapi 中有 13 项失败。12 项复现 Simpler/PTO-ISA 的 Acc tile pitch mismatch，另一项是 DeepSeek range 几何校验，该用例单独复跑通过。运行结束后检查本轮 QEMU 进程、启动归档及各节点 qcow2 overlay 均已清理。</p>
+  <details><summary>查看构建标识、制品摘要和清理结果</summary><pre>openEuler 24.03 LTS SP2, aarch64
+ub_sim base e1dfb3aa5ad0b93ac66c44b90ebe86d1bd4ebf94
+guest kernel c2def7c931e6451d89727dec0c6f892abe28ba00
+QEMU emulator version 8.2.0 (v8.2.0-2012-gf2ef54f454b-dirty)
+UMDK 8ea80d2c35fd9312dd81ace11e2836a2665311ff
+libummu 58408c62e710b4ecd0565da98c462bdbd697d9b4
+OBMM submodule 53011eed10716b422d2ac29199f68b55f7c5bdc5
+UMDK and libummu tracked source matches upstream
+b3bd8f6a70d93d878aebb320c11305cae7a51aa94ead1c4c97ae72db46c82a38  qemu-build/qemu-system-aarch64
+782f19a61a52f6f3ee2bc8d3fff49a255f36171de2c4a5a3f13b95df89d7aef4  native/guest-linux/aarch64/out/Image
+dd244479a2761441a97ac8338d4cd874daf22f6e3f3ac2eef5e71c299e8f8805  native/guest-linux/aarch64/out/initramfs.cpio.gz
+af5394a4fa4be620eff3af0c2bd6c8df5eb617d45882fa93cb57d498f9c46620  fresh-bundle/bundle/bin/urma_sample
+
+CO-RUN CLEANUP PASS
+Co-run QEMU processes: 0
+Co-run boot directories, qcow2 overlays and temporary FM/socket directories: 0</pre></details>
+</section></main></body></html>

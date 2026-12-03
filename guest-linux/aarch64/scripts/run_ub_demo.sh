@@ -37,7 +37,8 @@ esac
 ENTRYPOINT="$1"
 shift
 case "$ENTRYPOINT" in
-  run_ub_dual_node_apps.sh|run_ub_dual_node_rpc.sh|run_ub_dual_node_mem_service.sh|\
+  run_ub_dual_node_apps.sh|run_ub_dual_node_rpc.sh|run_ub_dual_node_mem_service.sh|run_ub_dual_node_umdk.sh|\
+  run_ub_umdk_obmm_cluster.sh|\
   run_ub_dual_node_obmm_pool.sh|run_ub_dual_node_obmm_gsva.sh|\
   run_ub_four_node_obmm_pool.sh|run_ub_eight_node_obmm_pool.sh|\
   run_ub_four_node_rpc_matrix.sh|run_ub_eight_node_rpc_matrix.sh|\

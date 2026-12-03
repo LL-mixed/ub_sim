@@ -1,0 +1,66 @@
+#!/bin/busybox sh
+set -eu
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "[umdk] failed exit=$rc" >&2; fi' EXIT
+
+bundle=/opt/ub_sim/umdk
+cmdline=$(cat /proc/cmdline)
+role=$(printf '%s\n' "$cmdline" | sed -n 's/.* ub_umdk_node=\([^ ]*\).*/\1/p')
+index=$(printf '%s\n' "$cmdline" | sed -n 's/.* ub_umdk_index=\([1-8]\) .*/\1/p')
+peer=$(printf '%s\n' "$cmdline" | sed -n 's/.* ub_umdk_peer=\([1-8]\) .*/\1/p')
+if [ -z "$index" ] && [ -z "$peer" ]; then
+  case "$role" in
+    nodeA) index=1; peer=2 ;;
+    nodeB) index=2; peer=1 ;;
+  esac
+fi
+if [ -z "$index" ] || [ -z "$peer" ] || [ "$index" = "$peer" ]; then
+  echo "[umdk] invalid management pair for $role" >&2
+  exit 1
+fi
+address=192.0.2.$index
+mac=$(printf '52:54:00:55:4d:%02x' "$index")
+
+for module in failover net_failover virtio_net; do
+  if [ ! -d "/sys/module/$module" ]; then
+    /bin/busybox insmod "/lib/modules/$module.ko"
+  fi
+done
+
+for path in /sys/class/net/*; do
+  if [ "$(cat "$path/address")" = "$mac" ]; then
+    nic=${path##*/}
+    break
+  fi
+done
+: "${nic:?Cannot find the UMDK management interface}"
+/bin/busybox ip addr add "$address/24" dev "$nic"
+/bin/busybox ip link set "$nic" up
+
+# liburma loads providers from this fixed path. Use this run's official bundle.
+mkdir -p /usr/lib64/urma
+/bin/busybox mount --bind "$bundle/lib64/urma" /usr/lib64/urma
+export LD_LIBRARY_PATH="$bundle/lib64"
+
+device=""
+for path in /dev/uburma/udma*; do
+  if [ -c "$path" ]; then
+    device=${path##*/}
+    break
+  fi
+done
+: "${device:?Cannot find a UDMA character device}"
+
+echo "[umdk] ready node=$role device=$device management=$address"
+if [ "$index" -lt "$peer" ]; then
+  /bin/busybox sh -c '
+    echo "[umdk] server pid=$$"
+    exec /usr/bin/stdbuf -oL "$@"
+  ' umdk "$bundle/bin/urma_sample" -d "$device"
+  echo '[umdk] server exited successfully'
+  exit 0
+fi
+
+IFS= read -r start
+test "$start" = start
+/usr/bin/stdbuf -oL "$bundle/bin/urma_sample" -d "$device" -i "192.0.2.$peer"
+echo '[umdk] client exited successfully'

@@ -1,0 +1,29 @@
+#!/bin/busybox sh
+set -eu
+
+if [ "${1:-}" != --resume ]; then
+  export UB_RUN_APP_FROM_INIT=1
+  exec /bin/linqu_init
+fi
+
+for arg in $(cat /proc/cmdline); do
+  case "$arg" in
+    linqu_ipourma_ipv4=*) export LINQU_UB_LOCAL_IP="${arg#*=}" ;;
+    linqu_node_count=*) export LINQU_UB_NODE_COUNT="${arg#*=}" ;;
+    ub_obmm_ips=*) export LINQU_UB_ALL_IPS="${arg#*=}" ;;
+    ub_obmm_stress_iters=*) export OBMM_POOL_STRESS_ITERS="${arg#*=}" ;;
+  esac
+done
+export OBMM_POOL_EXPORT_SIZE_MB=512
+export OBMM_POOL_STRESS_PAUSE_US=40000
+export OBMM_POOL_STRESS_BYTES=4096
+
+# Keep the serial input available for the UMDK sample's start and stop commands.
+/bin/linqu_ub_obmm_pool </dev/null &
+obmm_pid=$!
+umdk_status=0
+/bin/run_umdk || umdk_status=$?
+obmm_status=0
+wait "$obmm_pid" || obmm_status=$?
+printf '[co-run] exit umdk=%s obmm=%s\n' "$umdk_status" "$obmm_status"
+test "$umdk_status" = 0 && test "$obmm_status" = 0

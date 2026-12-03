@@ -1355,6 +1355,25 @@ static unsigned long parse_stress_iters(void)
     return val;
 }
 
+static unsigned long parse_stress_setting(const char *key, unsigned long fallback,
+                                          unsigned long maximum, unsigned long alignment)
+{
+    const char *env = getenv(key);
+    char *end;
+    unsigned long value;
+
+    if (!env || !*env) {
+        return fallback;
+    }
+    errno = 0;
+    value = strtoul(env, &end, 10);
+    if (errno || *end || value > maximum || value % alignment || (!value && fallback)) {
+        fprintf(stderr, "[ub_obmm_pool] warn: invalid %s=%s\n", key, env);
+        return fallback;
+    }
+    return value;
+}
+
 /*
  * Stress test: each node writes to all remote slots and reads back.
  * Measures raw write+msync throughput on imported memory.
@@ -1364,6 +1383,9 @@ static int do_stress(int sockfd, struct sockaddr_in peers[MAX_NODES],
                      int node_count, int local_idx, struct pool_slot slots[MAX_NODES])
 {
     unsigned long iters = parse_stress_iters();
+    unsigned long pause_us = parse_stress_setting("OBMM_POOL_STRESS_PAUSE_US", 0, 999999, 1);
+    unsigned long touch_bytes = parse_stress_setting("OBMM_POOL_STRESS_BYTES", STRESS_TOUCH_SIZE,
+                                                     STRESS_TOUCH_SIZE, 64);
     unsigned long total_bytes = 0;
     long t_start, t_end;
     int i, iter;
@@ -1390,6 +1412,12 @@ static int do_stress(int sockfd, struct sockaddr_in peers[MAX_NODES],
 
     fprintf(stderr, "[ub_obmm_pool] stress start iters=%lu remote_slots=%d\n",
             iters, remote_count);
+    if (pause_us) {
+        fprintf(stderr, "[ub_obmm_pool] stress pause_us=%lu\n", pause_us);
+    }
+    if (touch_bytes != STRESS_TOUCH_SIZE) {
+        fprintf(stderr, "[ub_obmm_pool] stress bytes_per_remote_slot=%lu\n", touch_bytes);
+    }
 
     t_start = now_ms();
 
@@ -1399,12 +1427,15 @@ static int do_stress(int sockfd, struct sockaddr_in peers[MAX_NODES],
             unsigned long off;
             if (i == local_idx || slots[i].region.addr == NULL) continue;
             p = (volatile char *)slots[i].region.addr;
-            for (off = 0; off < STRESS_TOUCH_SIZE; off += 64) {
+            for (off = 0; off < touch_bytes; off += 64) {
                 p[off] = fill;
             }
-            (void)msync((void *)slots[i].region.addr, STRESS_TOUCH_SIZE, MS_SYNC);
+            (void)msync((void *)slots[i].region.addr, touch_bytes, MS_SYNC);
         }
-        total_bytes += (unsigned long)remote_count * STRESS_TOUCH_SIZE;
+        total_bytes += (unsigned long)remote_count * touch_bytes;
+        if (pause_us && iter + 1 < (int)iters) {
+            usleep(pause_us);
+        }
     }
 
     t_end = now_ms();

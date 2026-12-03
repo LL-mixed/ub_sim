@@ -462,10 +462,10 @@ ensure_qemu_ub_binary() {
 
 # ---------------------------------------------------------------------------
 # Shared demo guest boot. W5 stages its own runner with the same openEuler
-# helpers below; generic demos deploy the current base initramfs unchanged.
+# helpers below; generic demos deploy applications from the current initramfs.
 _ub_guest_boot_prepare() {
   local root_dir="$1" base_initramfs="$2" run_id="$3"
-  local engine="${SIM_GUEST_ENGINE:-initramfs}" overlay_dir entry
+  local runtime_overlay="${4:-}" engine="${SIM_GUEST_ENGINE:-initramfs}" overlay_dir entry
   UB_GUEST_BOOT_DIR=""
   UB_GUEST_BOOT_IMAGE="$base_initramfs"
   case "$engine" in
@@ -497,6 +497,9 @@ _ub_guest_boot_prepare() {
   for entry in bin sbin lib etc opt; do
     [[ ! -d "$tree/$entry" ]] || cp -a "$tree/$entry" "$overlay_dir/" || return 1
   done
+  if [[ -n "$runtime_overlay" ]]; then
+    cp -a "$runtime_overlay/." "$overlay_dir/" || return 1
+  fi
   # Base images may contain the legacy 9p W5 unit. Replace it so a stale
   # runner/env in the image cannot override this run's deployed applications.
   cat > "$overlay_dir/etc/systemd/system/linqu-w5-guest.service" <<'UNIT' || return 1
