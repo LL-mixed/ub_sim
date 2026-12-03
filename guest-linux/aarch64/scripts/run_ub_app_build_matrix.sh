@@ -11,6 +11,7 @@ if [[ -d "$MEM_SERVICE_ROOT" ]]; then
 fi
 
 APP_NAMES=(
+  ub_smi
   ub_chat
   ub_rpc
   ub_tcp_each_server

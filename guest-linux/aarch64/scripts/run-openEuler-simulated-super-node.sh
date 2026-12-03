@@ -349,7 +349,12 @@ build_node_initramfs() {
         cp -r "$APP_DIR"/* "$tmpdir/ub_apps/" 2>/dev/null || true
     fi
 
-    # 6. Package initramfs
+    # 6. Stage this guest's status command and declared topology.
+    mkdir -p "$tmpdir/ub_root_overlay/usr/bin"
+    cp "$ROOT_DIR/out/ub-smi" "$tmpdir/ub_root_overlay/usr/bin/ub-smi"
+    ub_guest_stage_smi "$tmpdir/ub_root_overlay" "$TOPOLOGY_FILE" "$node_name"
+
+    # 7. Package initramfs
     (
         cd "$tmpdir"
         find . | cpio -o -H newc 2>/dev/null | gzip > "$out_initramfs"
@@ -488,6 +493,10 @@ fi
 if [[ -n "$APP_MODE" ]]; then
     log "app_mode=$APP_MODE"
 fi
+
+# Build the read-only CLI once for all guests in this run.
+ub_smi_cc="$(detect_aarch64_linux_cc)"
+make -C "$ROOT_DIR/apps/ub_smi" CC="$ub_smi_cc"
 
 # Extract LVM2 tools (one-time)
 ensure_lvm2_staging

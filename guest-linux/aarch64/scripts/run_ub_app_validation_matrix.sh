@@ -8,6 +8,7 @@ REPORT_FILE="${REPORT_FILE:-$OUT_DIR/app_validation_matrix.latest.txt}"
 STATUS_FILE="${STATUS_FILE:-$OUT_DIR/app_validation_matrix.status.latest.txt}"
 
 APP_ENTRIES=(
+  "ub_smi|scripts/run_ub_smi_tests.sh|"
   "ub_chat|scripts/run_ub_dual_node_chat.sh|scripts/run_ub_eight_node_chat_matrix.sh"
   "ub_rpc|scripts/run_ub_dual_node_rpc.sh|scripts/run_ub_eight_node_rpc_matrix.sh"
   "ub_tcp_each_server|scripts/run_ub_dual_node_tcp_each_server.sh|scripts/run_ub_eight_node_tcp_each_server_matrix.sh"

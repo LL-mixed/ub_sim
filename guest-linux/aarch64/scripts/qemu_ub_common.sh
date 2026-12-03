@@ -463,6 +463,21 @@ ensure_qemu_ub_binary() {
 # ---------------------------------------------------------------------------
 # Shared demo guest boot. W5 stages its own runner with the same openEuler
 # helpers below; generic demos deploy applications from the current initramfs.
+ub_guest_stage_smi() {
+  local destination="$1" topology="${2:-}" node_id="${3:-}"
+  local config_dir="$destination/etc/ub-smi"
+  # Clear old per-run metadata before deploying this run's topology.
+  rm -f -- "$config_dir/topology.ini" "$config_dir/node-id" \
+    "$destination/etc/ub-inspect/topology.ini" "$destination/etc/ub-inspect/node-id" || return 1
+  [[ -n "$topology" ]] || return 0
+  [[ -r "$topology" ]] || { echo "ub-smi: cannot read topology: $topology" >&2; return 1; }
+  mkdir -p "$config_dir" || return 1
+  cp "$topology" "$config_dir/topology.ini" || return 1
+  if [[ -n "$node_id" ]]; then
+    printf '%s\n' "$node_id" > "$config_dir/node-id" || return 1
+  fi
+}
+
 _ub_guest_boot_prepare() {
   local root_dir="$1" base_initramfs="$2" run_id="$3"
   local runtime_overlay="${4:-}" engine="${SIM_GUEST_ENGINE:-initramfs}" overlay_dir entry
@@ -500,6 +515,7 @@ _ub_guest_boot_prepare() {
   if [[ -n "$runtime_overlay" ]]; then
     cp -a "$runtime_overlay/." "$overlay_dir/" || return 1
   fi
+  ub_guest_stage_smi "$overlay_dir" "${TOPOLOGY_FILE:-}" || return 1
   # Base images may contain the legacy 9p W5 unit. Replace it so a stale
   # runner/env in the image cannot override this run's deployed applications.
   cat > "$overlay_dir/etc/systemd/system/linqu-w5-guest.service" <<'UNIT' || return 1
@@ -551,12 +567,15 @@ ub_guest_boot_args() {
   local -a tokens=(${=append}) filtered=()
   local token
   for token in "${tokens[@]}"; do
-    case "$token" in rdinit=*|init=*|root=*|enforcing=*) ;; *) filtered+=("$token") ;; esac
+    case "$token" in
+      rdinit=*|init=*|root=*|enforcing=*|ub_smi_node=*|ub_inspect_node=*) ;;
+      *) filtered+=("$token") ;;
+    esac
   done
   UB_GUEST_BOOT_ARGS=(
     -initrd "$UB_GUEST_BOOT_IMAGE"
     -drive "file=$overlay,format=qcow2,if=virtio"
-    -append "${(j: :)filtered} root=/dev/vda rw init=/init enforcing=0"
+    -append "${(j: :)filtered} ub_smi_node=$node_id root=/dev/vda rw init=/init enforcing=0"
   )
 }
 

@@ -16,6 +16,7 @@ EXTERNAL_APP_DIRS = {"mem_service": MEM_SERVICE_ROOT / "apps" / "mem_service"}
 
 
 APP_VALIDATION_COMMANDS = {
+    "ub_smi": ["scripts/run_ub_smi_tests.sh"],
     "ub_chat": [
         "scripts/run_ub_dual_node_chat.sh",
         "scripts/run_ub_eight_node_chat_matrix.sh",

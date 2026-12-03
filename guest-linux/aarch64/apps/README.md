@@ -15,6 +15,8 @@ Conventions:
   plus an app-specific `linqu_*` kernel-cmdline flag.
 - Multi-node validation belongs in a dedicated `scripts/run_ub_*_<app>.sh`
   runner when the app has observable 2-node, 4-node, or 8-node behavior.
+- `ub_smi/` owns the read-only `ub-smi` CLI. Keep its collector, renderer,
+  and Makefile there, fixture tests under `tests/`, and binaries under `out/`.
 
 ## App Validation Matrix
 
@@ -51,6 +53,7 @@ validation ledger.
 
 | App | 2-node validation | Wider validation |
 | --- | --- | --- |
+| `ub_smi` | `scripts/run_ub_smi_tests.sh` (offline and hardware-shaped fixtures) | n/a |
 | `ub_chat` | `scripts/run_ub_dual_node_chat.sh` | `scripts/run_ub_eight_node_chat_matrix.sh` |
 | `ub_rpc` | `scripts/run_ub_dual_node_rpc.sh` | `scripts/run_ub_eight_node_rpc_matrix.sh` |
 | `ub_tcp_each_server` | `scripts/run_ub_dual_node_tcp_each_server.sh` | `scripts/run_ub_eight_node_tcp_each_server_matrix.sh` |
