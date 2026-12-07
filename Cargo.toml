@@ -14,6 +14,7 @@ members = [
     "crates/sim-cli",
     "crates/sim-console",
     "crates/sim-chipbackend-simpler",
+    "crates/w5-qwen38-stage",
 ]
 resolver = "2"
 

@@ -29,8 +29,12 @@ class W5PyPtoPP8Test(unittest.TestCase):
             calls = [call.args for call in run.call_args_list]
             self.assertTrue(any("pack-weights" in call for call in calls))
             self.assertTrue(any("check-tload" in call for call in calls))
+            self.assertTrue(any(call[:5] == ("cargo", "build", "--release", "-p", "w5-qwen38-stage")
+                                for call in calls))
             launch = calls[-1]
             self.assertIn("run-guests", launch)
+            self.assertEqual(launch[launch.index("--stage-library") + 1].name, "libw5_qwen38_stage.so")
+            self.assertNotIn("--sim-cli", launch)
             for flag, value in (("--guest-memory", "24G"), ("--steps", "2"), ("--guest-cpus", "4"),
                                 ("--expected-tokens", "11,220"), ("--prompt-ids", "81378"),
                                 ("--hidden-input", "copy-local")):

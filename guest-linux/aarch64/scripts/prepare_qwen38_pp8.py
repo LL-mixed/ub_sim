@@ -294,18 +294,55 @@ def build_runtime(args):
     publish(directory / "guest.json", {"runtime_variant": "TensorMapAndRingBuffer", "simpler_runtime": rt})
 
 
+def stage_serving_rank(output):
+    serving = "vendor/pypto-serving"
+    checkout = (ROOT / serving).resolve()
+    # The guest harness needs root, but Git reads a checkout owned by the caller.
+    caller = os.environ.get("SUDO_UID")
+    git = ["sudo", "-n", "-u", f"#{caller}", "--", "git"] if os.geteuid() == 0 and caller else ["git"]
+    pin = subprocess.check_output(
+        [*git, "-C", ROOT, "rev-parse", f"HEAD:{serving}"], text=True,
+    ).strip()
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        staged = Path(temporary) / "serving-rank"
+        staged.mkdir()
+        with subprocess.Popen(
+            [*git, "-C", checkout, "archive", pin, "pypto_serving"],
+            stdout=subprocess.PIPE,
+        ) as package:
+            subprocess.run(["tar", "-xf", "-", "-C", staged], stdin=package.stdout, check=True)
+            if package.wait():
+                raise ValueError(f"cannot stage PyPTO Serving at {pin}")
+        subprocess.run(
+            ["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", GRAPH_DIR / "pypto-serving-w5-rank.patch"],
+            cwd=staged, check=True,
+        )
+        shutil.copy2(GRAPH_DIR / "w5_qwen38_rank.py", staged / "pypto_serving/cli")
+        cli = staged / "pypto-serving"
+        cli.write_text("#!/usr/bin/python3 -B\nfrom pypto_serving.cli.w5_qwen38_rank import main\n"
+                       "raise SystemExit(main())\n")
+        cli.chmod(0o755)
+        destination = output / staged.name
+        if destination.exists():
+            shutil.rmtree(destination)
+        staged.rename(destination)
+
+
 def run_guests(args):
     prompt = [int(token) for token in args.prompt_ids.split(",")]
     if not prompt or min(prompt) < 0 or max(prompt) >= 248320 or not 1 <= args.steps <= 129 - len(prompt):
         raise ValueError("invalid Qwen3.8 prompt or generation length")
-    for name in ("banks/manifest.json", "native/manifest.json", "graphs.json", "runtime/guest.json"):
+    required = ("banks/manifest.json", "native/manifest.json", "graphs.json", "runtime/guest.json",
+                *(f"{name}/compiled_meta.json" for name in ENTRIES))
+    for name in required:
         if not (args.output / name).is_file():
             raise ValueError(f"missing prepared PP8 artifact {name}")
-    worker = args.output / "pypto-worker"
+    stage_serving_rank(args.output)
+    worker = args.output / "serving-rank/pypto-serving"
     jobs = args.output / "jobs"
     jobs.mkdir(exist_ok=True)
-    shutil.copy2(args.sim_cli, worker)
     (args.output / "lib").mkdir(exist_ok=True)
+    shutil.copy2(args.stage_library, args.output / "lib/libw5_qwen38_stage.so")
     for name in ("libstdc++.so.6", "libgcc_s.so.1"):
         shutil.copy2(args.gcc_lib_dir / name, args.output / "lib" / name)
     (args.output / "runtime.env").write_text(
@@ -337,7 +374,7 @@ def run_guests(args):
     subprocess.run([ROOT / "guest-linux/aarch64/scripts/run_llm_infer_eight_node_guest.sh"], env=env, check=True)
 
 
-def verify_run(run_dir, steps, expected, hidden_input=None):
+def verify_run(run_dir, steps, expected, hidden_input=None, require_serving_rank=False):
     if steps < 1:
         raise ValueError("at least one generated token is required")
     stages, boundaries, terminal = [], [], []
@@ -347,6 +384,11 @@ def verify_run(run_dir, steps, expected, hidden_input=None):
         def records(stage):
             return [dict(re.findall(r"([a-z_]+)=([^\s]+)", line)) for line in guest.splitlines()
                     if f"[w4_guest] stage {stage} " in line and "status=ok" in line]
+        serving = records("qwen38_serving_rank")
+        if require_serving_rank and serving != [
+            {"node": str(rank + 1), "steps": str(steps), "backend": "in-process", "status": "ok"}
+        ]:
+            raise ValueError(f"rank {rank}: incomplete PyPTO Serving rank execution")
         outputs = records("qwen38_pp8_published")
         inputs = records("qwen38_pp8_input")
         timings = records("qwen38_input_timing")
@@ -396,7 +438,7 @@ def verify_run(run_dir, steps, expected, hidden_input=None):
                     "live_refs", "in_flight", "quarantined_objects", "quarantined_bytes"):
             if int(cleanup[0][key]):
                 raise ValueError(f"rank {rank}: nonzero cleanup field {key}")
-        stages.append({"rank": rank, "outputs": outputs, "cleanup": cleanup[0]})
+        stages.append({"rank": rank, "outputs": outputs, "cleanup": cleanup[0], "serving": serving})
     if expected is not None and terminal != expected:
         raise ValueError(f"generated tokens {terminal} differ from reference {expected}")
     return {"status": "pass", "model": "Qwen3.8-27B", "nodes": 8, "steps": steps, "token_ids": terminal,
@@ -421,7 +463,7 @@ def main():
     native.add_argument("--jobs", type=int, default=4)
     runtime = commands.add_parser("build-runtime")
     guests = commands.add_parser("run-guests", help="Run eight openEuler guests with managed OBMM hidden objects")
-    guests.add_argument("--sim-cli", type=Path, required=True)
+    guests.add_argument("--stage-library", type=Path, required=True)
     guests.add_argument("--gcc-lib-dir", type=Path, required=True)
     guests.add_argument("--qemu-source", type=Path, required=True, help="Patched W5 KVM QEMU source with build/")
     guests.add_argument("--disk", type=Path, required=True)
@@ -436,13 +478,14 @@ def main():
     verify.add_argument("--steps", type=int, required=True)
     verify.add_argument("--expected-tokens")
     verify.add_argument("--hidden-input", choices=("direct", "copy-local"))
+    verify.add_argument("--require-serving-rank", action="store_true")
     verify.add_argument("--report", type=Path, required=True)
     for sub in (compiler, pack, probe, native, runtime, guests):
         sub.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "verify":
         expected = [int(x) for x in args.expected_tokens.split(",")] if args.expected_tokens else None
-        result = verify_run(args.run_dir, args.steps, expected, args.hidden_input)
+        result = verify_run(args.run_dir, args.steps, expected, args.hidden_input, args.require_serving_rank)
         publish(args.report, result)
         print(f"decode_output: token_ids={result['token_ids']}")
         print(f"pp8_tload: verified_boundaries={len(result['boundaries'])} steps={args.steps} status=pass")

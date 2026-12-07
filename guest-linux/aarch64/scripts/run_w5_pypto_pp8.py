@@ -225,6 +225,8 @@ def qwen38_demo(args):
         raise ValueError("Qwen3.8 requires --qwen38-kernels pointing to the BF16 models/qwen3_8_27b source directory")
     if args.steps < 1 or args.guest_cpus < 1:
         raise ValueError("steps and guest CPU count must be positive")
+    if not (ROOT / SERVING / "pypto_serving").is_dir():
+        run("git", "submodule", "update", "--init", "--", SERVING, cwd=ROOT, env=submodule_environment(args.source_mirror))
     sudo = [] if os.geteuid() == 0 else ["sudo", "-n"]
     container = [*sudo, "docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
                  "-e", "USER=modelrun", "-e", "HOME=/tmp", "-v", f"{ROOT}:/repo:ro",
@@ -266,9 +268,10 @@ def qwen38_demo(args):
         run(SCRIPTS / "build_guest_artifacts.sh", cwd=SCRIPTS.parent, env=env)
         if not args.qwen38_qemu_source or not os.access(qemu / "build/qemu-system-aarch64", os.X_OK):
             run(SCRIPTS / "build_qemu_binary.sh", cwd=ROOT, env=env)
-        run("cargo", "build", "--release", "-p", "sim-cli", cwd=ROOT, env=env)
+        run("cargo", "build", "--release", "-p", "w5-qwen38-stage", cwd=ROOT, env=env)
         if not args.prepare_only:
-            command = [*native, "run-guests", "--output", directory, "--sim-cli", ROOT / "target/release/sim-cli",
+            command = [*native, "run-guests", "--output", directory,
+                       "--stage-library", ROOT / "target/release/libw5_qwen38_stage.so",
                        "--gcc-lib-dir", args.gcc_toolchain / "lib", "--qemu-source", qemu,
                        "--disk", args.open_euler_image, "--steps", str(args.steps), "--prompt-ids", args.prompt_ids,
                        "--guest-memory", args.guest_memory or "24G", "--guest-cpus", str(args.guest_cpus)]

@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use libloading::os::unix::{Library, Symbol, RTLD_GLOBAL, RTLD_LOCAL, RTLD_NOW};
@@ -815,8 +816,13 @@ impl std::fmt::Debug for RuntimeLibrary {
 }
 
 pub struct DeviceContext<'a> {
-    api: &'a RuntimeLibrary,
+    api: DeviceRuntime<'a>,
     ctx: Option<NonNull<c_void>>,
+}
+
+enum DeviceRuntime<'a> {
+    Borrowed(&'a RuntimeLibrary),
+    Shared(Arc<RuntimeLibrary>),
 }
 
 // The C runtime attaches the calling thread during simpler_init. Callers must
@@ -838,8 +844,12 @@ impl DeviceContext<'_> {
         let Some(ctx) = self.ctx.take() else {
             return Ok(());
         };
-        let finalize_result = unsafe { (self.api.finalize_device)(ctx.as_ptr()) };
-        unsafe { (self.api.destroy_device_context)(ctx.as_ptr()) };
+        let api = match &self.api {
+            DeviceRuntime::Borrowed(api) => api,
+            DeviceRuntime::Shared(api) => api.as_ref(),
+        };
+        let finalize_result = unsafe { (api.finalize_device)(ctx.as_ptr()) };
+        unsafe { (api.destroy_device_context)(ctx.as_ptr()) };
         SimplerApiError::from_code("finalize_device", finalize_result)
     }
 
@@ -936,12 +946,24 @@ impl RuntimeLibrary {
     }
 
     pub fn create_context(&self) -> Result<DeviceContext<'_>, SimplerApiError> {
-        let ctx = unsafe { (self.create_device_context)() };
-        let ctx = NonNull::new(ctx).ok_or(SimplerApiError::NullDeviceContext)?;
         Ok(DeviceContext {
-            api: self,
-            ctx: Some(ctx),
+            api: DeviceRuntime::Borrowed(self),
+            ctx: Some(self.open_context()?),
         })
+    }
+
+    pub fn create_owned_context(
+        self: &Arc<Self>,
+    ) -> Result<DeviceContext<'static>, SimplerApiError> {
+        Ok(DeviceContext {
+            api: DeviceRuntime::Shared(Arc::clone(self)),
+            ctx: Some(self.open_context()?),
+        })
+    }
+
+    fn open_context(&self) -> Result<NonNull<c_void>, SimplerApiError> {
+        let ctx = unsafe { (self.create_device_context)() };
+        NonNull::new(ctx).ok_or(SimplerApiError::NullDeviceContext)
     }
 
     pub fn alloc_device(

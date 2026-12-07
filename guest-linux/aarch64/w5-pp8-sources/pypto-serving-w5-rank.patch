@@ -1,0 +1,21 @@
+diff --git a/pypto_serving/cli/w5_rank.py b/pypto_serving/cli/w5_rank.py
+--- a/pypto_serving/cli/w5_rank.py
++++ b/pypto_serving/cli/w5_rank.py
+@@ -60,8 +60,17 @@ def _run(lib: ct.CDLL, prompt: list[int], steps: int, *, restart: bool) -> None:
+ def main(argv=None) -> int:
+     parser = argparse.ArgumentParser(prog="pypto-serving w5-rank", description=__doc__)
+     parser.add_argument("--library", type=Path, required=True, help="Path to libw5_pypto_rank.so.")
++    parser.add_argument("--job", type=Path, help="Path to a Qwen3.8 rank job.")
++    parser.add_argument("--stage-library", type=Path, help="Path to the Qwen3.8 stage backend library.")
+     args = parser.parse_args(argv)
++    if (args.job is None) != (args.stage_library is None):
++        parser.error("--job and --stage-library must be supplied together")
+     try:
++        if args.job is not None:
++            from pypto_serving.cli.w5_qwen38_rank import run
++
++            run(args.job, args.stage_library, _load_library(args.library))
++            return 0
+         config = json.loads(Path(os.environ["SIM_W5_PYPTO_CONFIG"]).read_text())
+         max_length = config["max_seq_len"]
+         if type(max_length) is not int or max_length < 1:

@@ -1002,6 +1002,11 @@ trace_run_artifact_paths() {
 write_w4_initramfs_runner() {
   local runner="$RUN_INITRAMFS_DIR/bin/run_app"
   local token_table_dir="/tmp"
+  local pypto_entry="/work/pypto-worker"
+
+  if [[ "$SIM_UAPI_W5_PROFILE" == qwen3_8_27b_pypto ]]; then
+    pypto_entry="/work/serving-rank/pypto-serving"
+  fi
 
   if [[ "$SIM_W5_GUEST_ENGINE" == "openEuler" ]]; then
     token_table_dir="/opt/ub_sim"
@@ -1107,7 +1112,7 @@ export SIM_W5_PTO_UB_GM_PROBE="$SIM_W5_PTO_UB_GM_PROBE"
 export SIM_W5_QWEN3_PTO="$SIM_W5_QWEN3_PTO"
 export SIM_W5_MANAGED_SERVING="$SIM_W5_MANAGED_SERVING"
 export SIM_W5_MODEL_IO="$SIM_W5_MODEL_IO"
-export SIM_W5_PYPTO_WORKER="${SIM_W5_PYPTO_WORKER:+/work/pypto-worker}"
+export SIM_W5_PYPTO_WORKER="${SIM_W5_PYPTO_WORKER:+$pypto_entry}"
 export SIM_W5_PYPTO_CONFIG="${SIM_W5_PYPTO_WORKER:+/work/w5-worker.json}"
 export SIM_W5_PYPTO_RESTART_AFTER_PREFILL="${SIM_W5_PYPTO_RESTART_AFTER_PREFILL:-0}"
 export SIM_W6_TEST_DEEPSEEK_HISTORY_DIR="${SIM_W6_TEST_DEEPSEEK_HISTORY_DIR:+/opt/ub_sim/deepseek_history}"
@@ -1497,7 +1502,8 @@ run_llm_infer_once() {
       set -a
       . /work/runtime.env
       set +a
-      "\$SIM_W5_PYPTO_WORKER" qwen38-pp8-run-stage --job "/work/jobs/\$LINQU_UB_ROLE.json"
+      "\$SIM_W5_PYPTO_WORKER" w5-rank --job "/work/jobs/\$LINQU_UB_ROLE.json" \
+        --library /opt/ub_sim/libw5_pypto_rank.so --stage-library /work/lib/libw5_qwen38_stage.so
     else
       "\$SIM_W5_PYPTO_WORKER" w5-rank --library /opt/ub_sim/libw5_pypto_rank.so
     fi
@@ -2337,9 +2343,9 @@ build_w4_openEuler_initramfs() {
   if [[ -n "${SIM_W5_PYPTO_WORKER:-}" ]]; then
     if [[ "$SIM_UAPI_W5_PROFILE" == qwen3_8_27b_pypto ]]; then
       validate_w5_profile_runtime || return 1
-      if [[ "$SIM_W5_PYPTO_WORKER" != "${SIM_GUEST_WORKSPACE:-}/pypto-worker" ||
+      if [[ "$SIM_W5_PYPTO_WORKER" != "${SIM_GUEST_WORKSPACE:-}/serving-rank/pypto-serving" ||
             ! -x "$SIM_W5_PYPTO_WORKER" || ! -s "$SIM_GUEST_WORKSPACE/jobs/nodeH.json" ||
-            ! -s "$SIM_GUEST_WORKSPACE/runtime.env" ]]; then
+            ! -s "$SIM_GUEST_WORKSPACE/runtime.env" || ! -s "$SIM_GUEST_WORKSPACE/lib/libw5_qwen38_stage.so" ]]; then
         trace "FAIL: incomplete Qwen3.8 PP8 workspace"
         return 1
       fi
@@ -3171,7 +3177,8 @@ emit_w4_run_summary() {
     local -a reference=()
     [[ -z "${SIM_QWEN38_EXPECTED_TOKENS:-}" ]] || reference=(--expected-tokens "$SIM_QWEN38_EXPECTED_TOKENS")
     python3 "$SCRIPT_DIR/prepare_qwen38_pp8.py" verify --run-dir "$RUN_DIR" --steps "$expected_steps" \
-      --hidden-input "${SIM_QWEN38_HIDDEN_INPUT:-direct}" --report "$RUN_DIR/qwen38-pp8-evidence.json" "${reference[@]}" > "$summary_tmp" || return 1
+      --hidden-input "${SIM_QWEN38_HIDDEN_INPUT:-direct}" --require-serving-rank \
+      --report "$RUN_DIR/qwen38-pp8-evidence.json" "${reference[@]}" > "$summary_tmp" || return 1
     mv "$summary_tmp" "$RUN_SUMMARY_FILE"
     while IFS= read -r line; do trace "$line"; done < "$RUN_SUMMARY_FILE"
     return 0

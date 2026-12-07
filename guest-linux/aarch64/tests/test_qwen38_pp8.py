@@ -1,5 +1,8 @@
 import importlib.util
+import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 import sys
@@ -17,6 +20,30 @@ with patch.dict(sys.modules, {"prepare_qwen38_pp8": tools}):
 
 
 class Qwen38PP8Test(unittest.TestCase):
+    def test_serving_cli_runs_and_samples_in_process_and_requires_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tools.stage_serving_rank(root)
+            job = root / "nodeH.json"
+            job.write_text(json.dumps({"rank": 7, "decode_steps": 2, "token_ids": [73, 74],
+                                       "bundle": str(root), "runtime_manifest": str(root / "runtime.json")}))
+            library = root / "fixture.so"
+            source = Path(__file__).with_name("qwen38_serving_rank_fixture.c")
+            subprocess.run(["cc", "-shared", "-fPIC", "-Wall", "-Werror", source, "-o", library], check=True)
+            cli = [sys.executable, "-B", root / "serving-rank/pypto-serving", "w5-rank",
+                   "--job", job, "--library", library, "--stage-library", library]
+            result = subprocess.run(cli, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("qwen38_serving_rank node=8 steps=2 backend=in-process status=ok", result.stdout)
+            self.assertEqual(result.stdout.count("[w4_guest] pass"), 2)
+
+            result = subprocess.run(cli, capture_output=True, text=True, timeout=15,
+                                    env={**os.environ, "W5_TEST_FAIL_FINISH": "1"})
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("finish request failed (7)", result.stderr)
+            self.assertNotIn("qwen38_serving_rank", result.stdout)
+            self.assertEqual(result.stdout.count("[w4_guest] pass"), 1)
+
     def test_comparison_pair_runs_each_mode_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "comparison"
@@ -77,6 +104,13 @@ class Qwen38PP8Test(unittest.TestCase):
                     "".join(f"[w4_guest] stage {r} status=ok\n" for r in records))
             report = tools.verify_run(root, 2, [11, 12])
             self.assertEqual(len(report["boundaries"]), 14)
+            with self.assertRaisesRegex(ValueError, "PyPTO Serving"):
+                tools.verify_run(root, 2, [11, 12], require_serving_rank=True)
+            for rank in range(8):
+                with (root / f"node{chr(65+rank)}_guest.log").open("a") as log:
+                    log.write(f"[w4_guest] stage qwen38_serving_rank node={rank+1} steps=2 backend=in-process status=ok\n")
+            report = tools.verify_run(root, 2, [11, 12], require_serving_rank=True)
+            self.assertEqual(sum(len(stage["serving"]) for stage in report["stages"]), 8)
             with self.assertRaisesRegex(ValueError, "timing"):
                 tools.verify_run(root, 2, [11, 12], "copy-local")
             for rank in range(8):

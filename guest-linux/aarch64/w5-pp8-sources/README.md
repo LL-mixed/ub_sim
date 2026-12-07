@@ -45,6 +45,14 @@ Attention KV, convolution history and recurrent state persist within their
 own rank across steps. This entry runs text inference with up to 128
 evaluated positions, counting the prompt.
 
+Each guest starts `pypto-serving w5-rank`. The launcher stages the pinned
+PyPTO Serving package with `pypto-serving-w5-rank.patch` and installs the
+`w5_qwen38_rank.py` adapter in its CLI package. The Python rank schedules
+prefill and decode, samples logits, and acquires and publishes objects through
+the W5 Memory Service rank library. The in-process backend in
+`crates/w5-qwen38-stage/` owns the PyPTO graphs, tensor state and TLOAD callbacks.
+Its shared library is built under `target/` and staged with the guest bundle.
+
 Use `--hidden-input direct` to read each tile from the leased mapping or
 `--hidden-input copy-local` to copy one entire padded hidden per position
 into guest memory before the first stage operator. Both modes use the same
