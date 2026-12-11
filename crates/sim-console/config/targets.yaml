@@ -28,6 +28,9 @@ targets:
       - path: mem_service
         fetch_url: https://github.com/LL-mixed/mem_service.git
         git_ref: refs/heads/master
+      - path: ub_misc
+        fetch_url: https://github.com/LL-mixed/ub_misc.git
+        git_ref: refs/heads/main
       - path: guest-linux/kernel_ub
         fetch_url: https://github.com/LL-mixed/kernel.git
         git_ref: refs/heads/ub_sim
@@ -69,6 +72,9 @@ targets:
       - path: mem_service
         fetch_url: https://github.com/LL-mixed/mem_service.git
         git_ref: refs/heads/master
+      - path: ub_misc
+        fetch_url: https://github.com/LL-mixed/ub_misc.git
+        git_ref: refs/heads/main
       - path: guest-linux/kernel_ub
         fetch_url: https://github.com/LL-mixed/kernel.git
         git_ref: refs/heads/ub_sim

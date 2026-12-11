@@ -60,7 +60,9 @@ INIT_MANUAL_BIND_SRC="$ROOT_DIR/init_manual_bind.c"
 INIT_MANUAL_BIND_BIN="$OUT_DIR/init_manual_bind"
 CHAT_SRC="$ROOT_DIR/apps/ub_chat/ub_chat.c"
 CHAT_BIN="$OUT_DIR/linqu_ub_chat"
-UB_SMI_SRC="$ROOT_DIR/apps/ub_smi/ub_smi.c"
+UB_MISC_DIR="$ROOT_DIR/../../ub_misc"
+UB_SMI_APP_DIR="$ROOT_DIR/apps/ub_smi"
+UB_SMI_SRC="$UB_MISC_DIR/ub_smi/ub_smi.c"
 UB_SMI_BIN="$OUT_DIR/ub-smi"
 RPC_SRC="$ROOT_DIR/apps/ub_rpc/ub_rpc.c"
 RPC_BIN="$OUT_DIR/linqu_ub_rpc"
@@ -357,6 +359,8 @@ current_initramfs_signature() {
   write_signature_line "gva_manager_lib_header" "$GVA_MANAGER_LIB_DIR/gva_manager.h"
   write_signature_line "gsva_query_src" "$GSVA_QUERY_SRC"
   write_signature_line "ub_smi_src" "$UB_SMI_SRC"
+  write_signature_line "ub_smi_makefile" "$UB_MISC_DIR/Makefile"
+  write_signature_line "ub_smi_guest_makefile" "$UB_SMI_APP_DIR/Makefile"
   write_signature_line "gsva_coh_test_src" "$GSVA_COH_TEST_SRC"
   write_signature_line "gsva_lifecycle_test_src" "$GSVA_LIFECYCLE_TEST_SRC"
   write_signature_line "npu_test_src" "$NPU_TEST_SRC"
@@ -753,6 +757,11 @@ mkdir -p \
   "$INITRAMFS_DIR/tmp" \
   "$INITRAMFS_DIR/lib/modules"
 
+if [[ ! -f "$UB_MISC_DIR/Makefile" || ! -f "$UB_SMI_SRC" ]]; then
+  echo '[build_initramfs] run git submodule update --init -- ub_misc from the repository root' >&2
+  exit 1
+fi
+
 ensure_busybox_binary
 
 if initramfs_stamp_matches; then
@@ -773,7 +782,7 @@ elif [[ -e "$OBMM_ASYNC_COROUTINE_BUILD_DIR" && ! -d "$OBMM_ASYNC_COROUTINE_BUIL
 fi
 mkdir -p "$OBMM_ASYNC_COROUTINE_BUILD_DIR"
 
-"$AARCH64_LINUX_CC" -static -std=c11 -O2 -Wall -Wextra -Werror "$UB_SMI_SRC" -o "$UB_SMI_BIN"
+make -B -C "$UB_SMI_APP_DIR" CC="$AARCH64_LINUX_CC" OUTPUT="$UB_SMI_BIN"
 "$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra "$PROBE_SRC" -o "$PROBE_BIN"
 "$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra "$URMA_DP_SRC" -o "$URMA_DP_BIN"
 "$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra "$INIT_SRC" -o "$INIT_BIN"

@@ -1,6 +1,6 @@
 # Simulator Docs
 
-- [UB node and SuperPoD status with `ub-smi`](../guest-linux/aarch64/apps/ub_smi/README.md)
+- [UB node and SuperPoD status with `ub-smi`](../ub_misc)
 
 Workspace-local notes and implementation-specific design material can live here.
 

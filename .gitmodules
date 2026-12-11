@@ -41,3 +41,7 @@
 	path = vendor/pypto-serving
 	url = https://github.com/LL-mixed/pypto-serving.git
 	branch = ub_sim
+[submodule "ub_misc"]
+	path = ub_misc
+	url = git@github.com:LL-mixed/ub_misc.git
+	branch = main

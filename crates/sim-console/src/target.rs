@@ -325,7 +325,7 @@ mod tests {
             n4.open_euler_disk_image.as_deref(),
             Some("/home/ll/models/openEuler-2403/rootfs.qcow2")
         );
-        assert_eq!(n4.submodule_mirrors.len(), 8);
+        assert_eq!(n4.submodule_mirrors.len(), 9);
         assert_eq!(
             n4.bootstrap_files,
             vec!["guest-linux/aarch64/third_party/busybox-1.36.1.tar.bz2"]
@@ -338,6 +338,14 @@ mod tests {
             .submodule_mirrors
             .iter()
             .any(|mirror| mirror.path == "vendor/qemu_8.2.0_ub"));
+        for id in ["n4-910c", "n4-910c1"] {
+            let target = registry.find(id).unwrap();
+            assert!(target.submodule_mirrors.iter().any(|mirror| {
+                mirror.path == "ub_misc"
+                    && mirror.fetch_url == "https://github.com/LL-mixed/ub_misc.git"
+                    && mirror.git_ref == "refs/heads/main"
+            }));
+        }
     }
 
     #[test]

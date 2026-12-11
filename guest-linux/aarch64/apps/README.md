@@ -15,8 +15,10 @@ Conventions:
   plus an app-specific `linqu_*` kernel-cmdline flag.
 - Multi-node validation belongs in a dedicated `scripts/run_ub_*_<app>.sh`
   runner when the app has observable 2-node, 4-node, or 8-node behavior.
-- `ub_smi/` owns the read-only `ub-smi` CLI. Keep its collector, renderer,
-  and Makefile there, fixture tests under `tests/`, and binaries under `out/`.
+- The [`ub_misc` submodule](../../../ub_misc) owns the read-only
+  `ub-smi` CLI. `apps/ub_smi/Makefile` builds the pinned source for guest
+  packaging. The initramfs installs `/bin/ub-smi` and the legacy openEuler
+  launcher installs `/usr/bin/ub-smi` in its per-run overlay.
 
 ## App Validation Matrix
 
