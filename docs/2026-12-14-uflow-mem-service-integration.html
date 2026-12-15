@@ -474,7 +474,7 @@ pool-agent    4cc821aac9bf5fa021f51fa52fb4805b5c1d913726f258d6a04aa4bf442df307</
 <li><div class="phase">P3</div><div><h4>统一传输意图、原生回执与恢复　<span class="tag">状态机与重启通过</span></h4>
 <p>为每次跨资源操作建立幂等记录。加入断链、重复回执、乱序完成、提交前后崩溃及旧 endpoint 恢复测试。更新 wire、SDK 与自动生成的兼容清单。</p>
 <p><b>验收</b>　provider 回报完成后仍按可见性门槛发布，故障接管不能重复发写，未确认撤销的资源禁止回收。每个 provider 通过同一套边界与完整性测试。</p></div></li>
-<li><div class="phase">P4</div><div><h4>接入 A5 双机原生数据面</h4>
+<li><div class="phase">P4</div><div><h4>接入 A5 双机原生数据面　<span class="tag">模拟器 7 / 7</span></h4>
 <p>依次验证 Host DDR 读写、本地 HBM import、跨节点 HBM pull / push、HBM 到远端 DDR 写入和读回。逐次核对原 owner、全区间、guard、版本与设备资源释放。</p>
 <p><b>验收</b>　七项操作均有原生完成和 owner 回读。记录真实工作窗口、额外复制量、路径与耗时。独立验收器能拒绝缺项和只完成前半段的运行。</p></div></li>
 <li><div class="phase">P5</div><div><h4>切换 Serving 并退役旧控制面</h4>
@@ -498,6 +498,21 @@ pool-agent    4cc821aac9bf5fa021f51fa52fb4805b5c1d913726f258d6a04aa4bf442df307</
 <p>真实守护进程测试拒绝乱序、旧端点、长度不符和完成号复用。重复提交只发一次执行许可。字节完成后版本仍未发布，只有 owner 确认可见后才能读。第一次传输已发布，第二次完成后强制终止进程。重启后前者保留历史发布记录，后者转 Unknown，两个 backing 均隔离。重新注册和物理清理前不可访问。</p>
 <p>两个 Guest 均通过 <code>--require-transfer</code>、范围测试和 P1 数据检查。主机通过 mapping-owner、reference-protocol、provider-read、provider-batch、TCP 及构建夹具。Guest 回执测试使用内存数据，设备提交证据见后续阶段。当前范围目录要求独立 v3 store，每个目录最多保留 32 个意图，未实现历史意图压缩；远程不受信的回执提交未开放。</p></div>
 <p class="note">P3 安装验证补充提交 <code>d9d205ad</code> 仅修订安装检查的字段与操作数量。全量分组回归 668 项，51 项环境跳过。最初安装检查仍期待 41 个操作，修复后两个失败用例均独立通过。Guest 镜像使用修订前的核心提交，二者运行代码相同。</p>
+<h3>P4 · 双节点 GSVA 数据路径</h3>
+<p>主仓库 <code>25456a67</code>。A 内嵌一个 Memory Service 分配表，B 负责初始化源和核验自己持有的 backing。每个节点导出一个 2 MiB 区域，分离 Host 和 NPU 用途的 64 KiB 工作窗口。这里的 HBM 是绑定到 GSVA 的设备工作区，模拟器没有独立 HBM 控制器。下表记录一次模拟运行的 Guest 单调时钟，区间为执行到完成，不含控制面准入与 owner 核验。</p>
+<div class="table-shell"><table><thead><tr><th>操作</th><th>数据方向</th><th>源版本 → 目标版本</th><th>执行耗时</th><th>完成证据</th></tr></thead><tbody>
+<tr><td><code>ddr_read</code></td><td>B → A</td><td>2 → 2</td><td>543.396 ms</td><td>CPU 拷贝与屏障，owner 回读通过</td></tr>
+<tr><td><code>ddr_write</code></td><td>A → B</td><td>2 → 4</td><td>538.930 ms</td><td>CPU 拷贝与屏障，owner 回读通过</td></tr>
+<tr><td><code>local_import</code></td><td>A → A</td><td>2 → 3</td><td>0.922 ms</td><td>NPU 0x9003，owner 回读通过</td></tr>
+<tr><td><code>hbm_pull</code></td><td>B → A</td><td>3 → 4</td><td>1.415 ms</td><td>NPU 0x9004，owner 回读通过</td></tr>
+<tr><td><code>hbm_push</code></td><td>A → B</td><td>3 → 5</td><td>1.444 ms</td><td>NPU 0x9005，owner 回读通过</td></tr>
+<tr><td><code>hbm_to_ddr</code></td><td>A → B</td><td>4 → 6</td><td>1.450 ms</td><td>NPU 0x9006，owner 回读通过</td></tr>
+<tr><td><code>ddr_readback</code></td><td>B → A</td><td>6 → 5</td><td>1.400 ms</td><td>NPU 0x9007，owner 回读通过</td></tr>
+</tbody></table></div>
+<p>每项完整核验 65,536 字节及前后各 64 字节保护区。Guest 无额外暂存拷贝，QEMU 五次设备操作每次使用 64 KiB 临时缓冲。首次清理在撤销后尝试发布记录被拒，修复为 B 经 A 仍有效的映射确认撤销。两次复验通过，4 条 GSVA 路由均有匹配的解除记录，两份 home 导出最终退役。独立验收器拒绝缺项、错误版本、短完成、错误 guard 或仅执行前半段的日志。</p>
+<pre>cd guest-linux/aarch64
+./scripts/run_ub_two_node_npu_gsva_test.sh --uflow-matrix
+python3 -B scripts/validate_uflow_matrix.py &lt;run-log-dir&gt;</pre>
 <h3>CLI 与回归入口</h3>
 <div class="two">
 <div class="box"><h4>已有验证入口</h4><p>现有命令可作为后续远程回归的起点。QEMU 构建统一使用项目 wrapper。</p>
