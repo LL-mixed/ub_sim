@@ -4377,7 +4377,11 @@ run_default_actions() {
   fi
 
   if has_flag "linqu_npu_gsva_test=1"; then
-    run_binary "npu_gsva_test" /bin/npu_gsva_test || rc=$?
+    if has_flag "uflow_matrix=1"; then
+      run_binary "npu_gsva_test" /bin/npu_gsva_test --uflow-matrix || rc=$?
+    else
+      run_binary "npu_gsva_test" /bin/npu_gsva_test || rc=$?
+    fi
     ran_any="1"
   fi
 

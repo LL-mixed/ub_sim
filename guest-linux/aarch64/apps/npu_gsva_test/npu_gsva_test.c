@@ -52,6 +52,7 @@ static int node_idx = 0;
 static int node_count = 2;
 
 static struct obmm_helpers_meta local_meta;
+static struct obmm_gsva_segment_desc_v1 local_desc;
 static struct obmm_gsva_segment_desc_v1 peer_desc;
 static struct obmm_helpers_meta peer_metas[OBMM_POOL_HELPERS_MAX_NODES];
 static struct obmm_helpers_meta peer_backing_metas[
@@ -922,6 +923,7 @@ static int setup_gsva(void)
         return -1;
     }
 
+    local_desc = alloc.desc;
     if (obmm_do_gsva_export_segment(obmm_fd, &alloc.desc,
                                     &local_meta) != 0) {
         fprintf(stderr, TAG "managed GSVA export: %s\n", strerror(errno));
@@ -1097,14 +1099,24 @@ static int skip_code(void)
     return (flag && strcmp(flag, "1") == 0) ? 0 : 1;
 }
 
+#ifdef UFLOW_MATRIX
+#include "uflow_matrix.h"
+#endif
+
 int main(int argc, char *argv[])
 {
     int pass = 0, fail = 0;
     int first_peer_order = 0;
     int peer_limit;
 
-    (void)argc;
-    (void)argv;
+    bool matrix = argc == 2 && !strcmp(argv[1], "--uflow-matrix");
+    if (argc != 1 && !matrix) return 2;
+#ifndef UFLOW_MATRIX
+    if (matrix) {
+        fprintf(stderr, TAG "verdict=FAIL missing transfer-enabled candidate\n");
+        return 2;
+    }
+#endif
 
     printf(TAG "NPU GSVA data test suite\n");
 
@@ -1127,6 +1139,14 @@ int main(int argc, char *argv[])
         return skip_code();
     }
 
+#ifdef UFLOW_MATRIX
+    if (matrix) {
+        int rc = run_matrix();
+        close(npu_fd);
+        printf(TAG "verdict=%s\n", rc ? "FAIL" : "PASS");
+        return rc != 0;
+    }
+#endif
     if (peer_count <= 0) {
         fprintf(stderr, TAG "No peer available for GSVA tests\n");
         cleanup_gsva();

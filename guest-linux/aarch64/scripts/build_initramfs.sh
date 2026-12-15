@@ -374,6 +374,7 @@ current_initramfs_signature() {
   write_signature_line "npu_test_src" "$NPU_TEST_SRC"
   write_signature_line "ssd_test_src" "$SSD_TEST_SRC"
   write_signature_line "npu_gsva_test_src" "$NPU_GSVA_TEST_SRC"
+  write_signature_line "npu_matrix" "${NPU_GSVA_TEST_SRC:h}/uflow_matrix.h"
   write_signature_line "ssd_gsva_test_src" "$SSD_GSVA_TEST_SRC"
   write_signature_line "mem_service_cli_src" "$MEM_SERVICE_CLI_SRC"
   write_signature_line "uflow_grant_src" "$ROOT_DIR/common/uflow_grant.c"
@@ -853,7 +854,12 @@ make -B -C "$UB_SMI_APP_DIR" CC="$AARCH64_LINUX_CC" OUTPUT="$UB_SMI_BIN"
 "$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra -I"$ROOT_DIR/common" ${=LIBOBMM_CFLAGS} "$GSVA_LIFECYCLE_TEST_SRC" ${=LIBOBMM_SRCS} ${=LIBOBMM_LDLIBS} -o "$GSVA_LIFECYCLE_TEST_BIN"
 "$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra "$NPU_TEST_SRC" -o "$NPU_TEST_BIN"
 "$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra "$SSD_TEST_SRC" -o "$SSD_TEST_BIN"
-"$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra -I"$ROOT_DIR/common" ${=LIBOBMM_CFLAGS} "$NPU_GSVA_TEST_SRC" ${=LIBOBMM_SRCS} ${=LIBOBMM_LDLIBS} -o "$NPU_GSVA_TEST_BIN"
+matrix_args=()
+if [[ -n "${UFLOW_CANDIDATE_LOCK:-}" ]] &&
+   grep -q '^#define MEM_SERVICE_TRANSFER_SLOTS ' "${MEM_SERVICE_ALLOCATION_SRC:r}.h"; then
+  matrix_args=(-DUFLOW_MATRIX -I"${MEM_SERVICE_ALLOCATION_SRC:h}" "$MEM_SERVICE_ALLOCATION_SRC")
+fi
+"$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra -I"$ROOT_DIR/common" ${=LIBOBMM_CFLAGS} "$NPU_GSVA_TEST_SRC" "${matrix_args[@]}" ${=LIBOBMM_SRCS} ${=LIBOBMM_LDLIBS} -o "$NPU_GSVA_TEST_BIN"
 "$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra -I"$ROOT_DIR/common" ${=LIBOBMM_CFLAGS} "$SSD_GSVA_TEST_SRC" ${=LIBOBMM_SRCS} ${=LIBOBMM_LDLIBS} -o "$SSD_GSVA_TEST_BIN"
 "$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra -DMEM_SERVICE_OBJECT_SESSION_OBMM -I"$ROOT_DIR" -I"$ROOT_DIR/.." -I"$ROOT_DIR/libs/obmm_queue" -I"$ROOT_DIR/apps/obmm_queue" -I"$MEM_SERVICE_ROOT" -I"$MEM_SERVICE_ROOT/libs/obmm_queue" ${=LIBOBMM_CFLAGS} "$ROOT_DIR/common/uflow_grant.c" \
   -Wl,--wrap=mem_service_client_map_managed_allocation \

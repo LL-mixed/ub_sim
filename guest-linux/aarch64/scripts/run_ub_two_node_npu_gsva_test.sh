@@ -8,6 +8,19 @@ setopt null_glob
 # operations (MEMCOPY, FILL, CHECKSUM64) with real GSVA segments.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+matrix=0
+if [[ "${1:-}" == --uflow-matrix && $# == 1 ]]; then
+  matrix=1
+  if [[ ! -f "${UFLOW_CANDIDATE_LOCK:-}" || ! -d "${MEM_SERVICE_ROOT:-}" ]]; then
+    echo "--uflow-matrix requires the pinned transfer candidate and UFLOW_CANDIDATE_LOCK" >&2
+    exit 2
+  fi
+  python3 -B "$SCRIPT_DIR/verify_mem_service_source.py" \
+    --mem-service-root "$MEM_SERVICE_ROOT" --lock-file "$UFLOW_CANDIDATE_LOCK"
+elif (( $# )); then
+  echo "usage: run_ub_two_node_npu_gsva_test.sh [--uflow-matrix]" >&2
+  exit 2
+fi
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORKSPACE_ROOT="$(cd "$ROOT_DIR/../.." && pwd)"
 KERNEL_IMAGE="${KERNEL_IMAGE:-$ROOT_DIR/out/Image}"
@@ -24,6 +37,11 @@ LOG_DIR="$ROOT_DIR/logs"
 RUN_ID="${RUN_ID:-$(date +%Y-%m-%d_%H-%M-%S)_npu_gsva_test_${RANDOM}}"
 
 APPEND_EXTRA="${APPEND_EXTRA:-linqu_probe_skip=1 linqu_probe_load_helper=1}"
+if (( matrix )); then
+  APPEND_EXTRA+=" uflow_matrix=1"
+  mkdir -p "$SHARED_DIR"
+  SHARED_DIR="$(mktemp -d "$SHARED_DIR/matrix.XXXXXXXX")"
+fi
 
 source "$SCRIPT_DIR/qemu_ub_common.sh"
 source "$SCRIPT_DIR/ub_gsva_trace_assert.sh"
@@ -43,7 +61,9 @@ NODEB_QEMU_LOG="$LOG_DIR/${RUN_ID}/nodeB_qemu.log"
 NODEA_PID_FILE="$OUT_DIR/ub_nodeA.npu_gsva_test.${RUN_ID}.pid"
 NODEB_PID_FILE="$OUT_DIR/ub_nodeB.npu_gsva_test.${RUN_ID}.pid"
 
-rm -rf "$SHARED_DIR"
+if (( !matrix )); then
+  rm -rf "$SHARED_DIR"
+fi
 mkdir -p "$SHARED_DIR"
 
 cleanup() {
@@ -60,6 +80,9 @@ cleanup() {
       rm -f "$pid_file"
     fi
   done
+  if (( matrix )); then
+    rm -rf "$SHARED_DIR"
+  fi
 }
 trap 'cleanup' EXIT INT TERM
 
@@ -133,6 +156,10 @@ wait_for_fm_links_ready() {
 
 validate_npu_gsva_logs() {
   local rc=0
+  if (( matrix )); then
+    python3 -B "$SCRIPT_DIR/validate_uflow_matrix.py" "$LOG_DIR/$RUN_ID"
+    return $?
+  fi
 
   validate_ub_gsva_trace_logs "[npu_gsva_test]" npu nodeA \
     "$NODEA_QEMU_LOG" "$NODEA_GUEST_LOG" || rc=1
