@@ -2,6 +2,7 @@
 
 import hashlib
 import pathlib
+import struct
 import sys
 import unittest
 
@@ -10,11 +11,27 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 try:
     import check_uflow_qmp as smoke
+    import uflow_grant_bridge as bridge
 finally:
     sys.path.pop(0)
 
 
 class UFlowQmpTests(unittest.TestCase):
+    def test_live_grant_metadata_only(self):
+        desc = struct.pack("!4I3Q2I2Q7I", 0x4d534f42, 2, 96, 0,
+                           2, 0x700000000000, 65536, 67, 50370, 891, 1,
+                           7, 0, 2, 1, 17, 3, 45).hex().encode()
+        line = b"BEGIN R 4 2 65536 " + desc + b" " + b"a"*64 + b" " + b"b"*64 + b"\n"
+        generation, command = bridge.parse(line, "R")
+        self.assertEqual((generation, command["control_generation"]), (2, 4))
+        self.assertEqual(command["descriptor_sha256"], "a"*64)
+        self.assertNotIn("token_value", command)
+        for invalid in (line[:-1], line + line, line.replace(b" 4 ", b" 0 "),
+                        line.replace(b"65536", b"65537"), line.replace(b" R ", b" W "),
+                        line.replace(desc, desc + b"deadbeef")):
+            with self.assertRaises(ValueError):
+                bridge.parse(invalid, "R")
+
     def test_domain_and_request_binding(self):
         for codec, other in ((smoke.cache, smoke.write), (smoke.write, smoke.cache)):
             for operation in codec.OPS:

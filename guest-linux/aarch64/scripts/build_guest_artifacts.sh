@@ -214,6 +214,7 @@ copy_native_modules() {
   copy_kernel_module_if_enabled "CONFIG_FAILOVER" "$KERNEL_BUILD_DIR/net/core/failover.ko" "failover.ko"
   copy_kernel_module_if_enabled "CONFIG_NET_FAILOVER" "$KERNEL_BUILD_DIR/drivers/net/net_failover.ko" "net_failover.ko"
   copy_kernel_module_if_enabled "CONFIG_VIRTIO_NET" "$KERNEL_BUILD_DIR/drivers/net/virtio_net.ko" "virtio_net.ko"
+  copy_kernel_module_if_enabled "CONFIG_VIRTIO_CONSOLE" "$KERNEL_BUILD_DIR/drivers/char/virtio_console.ko" "virtio_console.ko"
   copy_module_if_present "$ROOT_DIR/driver/linqu_ub_drv.ko" "linqu_ub_drv.ko"
 }
 
@@ -266,7 +267,8 @@ build_native_required_modules() {
     CONFIG_9P_FS:fs/9p/9p.ko \
     CONFIG_FAILOVER:net/core/failover.ko \
     CONFIG_NET_FAILOVER:drivers/net/net_failover.ko \
-    CONFIG_VIRTIO_NET:drivers/net/virtio_net.ko; do
+    CONFIG_VIRTIO_NET:drivers/net/virtio_net.ko \
+    CONFIG_VIRTIO_CONSOLE:drivers/char/virtio_console.ko; do
     config_key="${spec%%:*}"
     module_target="${spec#*:}"
     if grep -q "^${config_key}=m$" "$KERNEL_BUILD_DIR/.config"; then

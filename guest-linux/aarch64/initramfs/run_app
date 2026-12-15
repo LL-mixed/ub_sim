@@ -3568,6 +3568,18 @@ mem_service_object_share_managed() (
     capacity_pid=$!
   fi
   if [ "$access" = "cpu" ]; then
+    if [ "$node" = 1 ] && has_flag "uflow_grants=1"; then
+      if [ -f /lib/modules/virtio_console.ko ]; then
+        /bin/insmod /lib/modules/virtio_console.ko || exit 1
+      fi
+      tries=0
+      while [ ! -c /dev/vport0p1 ]; do
+        tries=$((tries + 1))
+        [ "$tries" -le 50 ] || { echo "UFLOW_GRANT missing virtio port"; exit 1; }
+        sleep 0.1
+      done
+      export UB_SIM_UFLOW_GRANTS=1
+    fi
   i=1
   while [ "$i" -le "$iterations" ]; do
     config="/tmp/managed-share.session.$i.conf"
@@ -3636,6 +3648,10 @@ mem_service_object_share_managed() (
         echo "op=stats"
         echo "op=map key=$key flags=read"
         echo "op=stats"
+        if [ "${UB_SIM_UFLOW_GRANTS:-0}" = 1 ]; then
+          echo "op=read key=$key offset=0 len=$size seed=$seed"
+          echo "op=read key=$key offset=0 len=$size seed=$seed"
+        fi
         echo "op=probe_readonly key=$key"
         mem_service_object_share_contract_ops "$fault" readonly "$key" "$size" "$((seed + 1))" "acq-b-$i"
         echo "op=unmap key=$key"

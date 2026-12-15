@@ -27,6 +27,7 @@ START_GAP_SECS="${START_GAP_SECS:-3}"
 LINK_WAIT_SECS="${LINK_WAIT_SECS:-45}"
 QEMU_KEEP_ALIVE_ON_POWEROFF="${QEMU_KEEP_ALIVE_ON_POWEROFF:-0}"
 USE_QMP="${USE_QMP:-0}"
+UFLOW_GRANTS=0
 APP_SELECTION="${APP_SELECTION:-}"
 REMOTE_MEMORY_MODEL_MANIFEST="${REMOTE_MEMORY_MODEL_MANIFEST:-}"
 ASYNC_LOAD_MODEL="${ASYNC_LOAD_MODEL:-}"
@@ -189,6 +190,7 @@ Options:
                       role-access-mismatch,
                       tstore-on-read, or tload-on-write.
   --use-qmp          Start guests paused and resume them through QMP.
+  --uflow-grants     Verify managed CPU reads and writes for mem_service_object_share.
   --use-prebuilt-qemu
                      Require the QEMU binary already built by the wrapper.
   --skip-guest-artifact-preparation
@@ -1135,6 +1137,10 @@ while [[ $# -gt 0 ]]; do
       LINGQU_SHMEM_PTO_FAULT_CASE="$2"
       shift 2
       ;;
+    --uflow-grants)
+      UFLOW_GRANTS=1
+      shift
+      ;;
     --use-qmp)
       USE_QMP=1
       shift
@@ -1177,6 +1183,20 @@ SERIAL_DIR="$SERIAL_RUNTIME_DIR/serial"
 SERIAL_ENV_FILE="$OUT_DIR/dual_node_serial_env.${RUN_ID}.sh"
 
 apply_app_selection "$APP_SELECTION"
+if (( UFLOW_GRANTS )); then
+  if [[ "$APP_SELECTION" != mem_service_object_share ||
+        "$MEM_SERVICE_OBJECT_SHARE_ACCESS" != cpu ||
+        "$MEM_SERVICE_OBJECT_SHARE_FAULT" != none ||
+        "$MEM_SERVICE_OBJECT_SHARE_ITERATIONS" != 1 ]]; then
+    echo "--uflow-grants requires --app mem_service_object_share and one fault-free CPU round" >&2
+    exit 2
+  fi
+  USE_QMP=1
+  MEM_SERVICE_OBJECT_SHARE_BACKEND=obmm
+  MEM_SERVICE_OBJECT_SHARE_SIZE=65536
+  export UB_SIM_EXPERIMENTAL_FEATURES=gsva
+  export GSVA_MODE=arm_mmu GSVA_STRICT=1
+fi
 if [[ "$MEM_SERVICE_OBJECT_SHARE_APERTURE_SIZE" != "auto" ]]; then
   if [[ ! "$MEM_SERVICE_OBJECT_SHARE_APERTURE_SIZE" =~ ^[1-9][0-9]{0,9}$ ]] ||
      (( MEM_SERVICE_OBJECT_SHARE_APERTURE_SIZE < 2097152 ||
@@ -2605,6 +2625,16 @@ start_node() {
   if [[ "$USE_QMP" == "1" ]]; then
     mkdir -p "$(dirname "$qmp_socket")"
     qemu_control_args=(-S -qmp unix:"$qmp_socket",server=on,wait=off)
+    if (( UFLOW_GRANTS )) && [[ "$node_id" == nodeB ]]; then
+      node_append_extra+=" uflow_grants=1"
+      qemu_control_args+=(
+        -global ubc.uflow-managed-cache-v1=on
+        -global ubc.uflow-managed-write-v1=on
+        -device virtio-serial-device
+        -chardev "socket,id=uflow,path=${qmp_socket}.grant,server=on,wait=off"
+        -device virtserialport,chardev=uflow,name=uflow.grants,nr=1
+      )
+    fi
   fi
   if [[ -n "$REMOTE_MEMORY_MODEL_MANIFEST" ]]; then
     remote_model_args=(
@@ -3229,7 +3259,7 @@ run_iteration() {
   nodeb_app_append="${nodeb_app_append#"${nodeb_app_append%%[![:space:]]*}"}"
   nodeb_app_append="${nodeb_app_append%"${nodeb_app_append##*[![:space:]]}"}"
 
-  rm -f /tmp/ub-qemu/ub-bus-instance-*.lock
+  # QEMU owns its per-user flock. Never unlink another run's lock.
   cleanup_pid "$nodea_pid_file"
   cleanup_pid "$nodeb_pid_file"
 
@@ -3306,6 +3336,11 @@ run_iteration() {
       echo "iteration ${iter}: nodeB entities not ready within timeout" >&2
       return 12
     fi
+  fi
+
+  if (( UFLOW_GRANTS )); then
+    python3 -B "$SCRIPT_DIR/uflow_grant_bridge.py" --qmp "$nodeb_qmp" \
+      --pid "$(cat "$nodeb_pid_file")" --receipt "$iter_log_dir/uflow.json" || return 31
   fi
 
   if (( lingqu_shmem_pto_enabled == 1 &&
