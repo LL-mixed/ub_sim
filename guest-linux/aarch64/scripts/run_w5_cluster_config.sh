@@ -22,6 +22,10 @@ W6 direct model-kernel PTO TLOAD/TSTORE by default. --model-io bulk selects the
 W5 callable 4 comparison path. Use --legacy-serving only for an explicit
 legacy regression.
 
+--uflow-serving runs one read-only UFlow directory admission per guest
+before the first request. It requires managed serving and the sibling
+UFlow checkout or a static AArch64 UFLOW_POLICY_BIN.
+
 --kv-workspace local makes the managed Qwen direct kernel reuse per-layer K/V
 in local memory, then publish it to the shared allocation. The default is shared.
 
@@ -40,6 +44,7 @@ USAGE
 }
 
 PRINT_ENV=0
+UFLOW_SERVING_OVERRIDE=0
 READINESS_ONLY=0
 VALIDATE_ONLY=0
 SERVE_QUEUE=0
@@ -83,6 +88,11 @@ while (( $# > 0 )); do
       ;;
     --numerical-trace)
       NUMERICAL_TRACE_OVERRIDE=1
+      shift
+      ;;
+    --uflow-serving)
+      UFLOW_SERVING_OVERRIDE=1
+      MANAGED_SERVING_OVERRIDE=1
       shift
       ;;
     --managed-serving)
@@ -441,6 +451,11 @@ if (( DISABLE_MEMORY_REUSE_OVERRIDE )); then
   export SIM_W5_TEST_MEMORY_REUSE_DISABLE=1
 fi
 
+if (( UFLOW_SERVING_OVERRIDE && LEGACY_SERVING_OVERRIDE )); then
+  echo "--uflow-serving requires the managed Memory Service directory" >&2
+  exit 2
+fi
+export SIM_W5_UFLOW_POLICY="$UFLOW_SERVING_OVERRIDE"
 if (( MANAGED_SERVING_OVERRIDE && LEGACY_SERVING_OVERRIDE )); then
   echo "--managed-serving and --legacy-serving are mutually exclusive" >&2
   exit 2

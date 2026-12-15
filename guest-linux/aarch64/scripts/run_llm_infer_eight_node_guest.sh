@@ -159,6 +159,7 @@ SIMPLER_HOST_ENGRAM_CONTEXT_MANIFEST="${SIMPLER_HOST_ENGRAM_CONTEXT_MANIFEST:-/t
 SIM_W5_PTO_UB_GM_PROBE="${SIM_W5_PTO_UB_GM_PROBE:-0}"
 SIM_W5_QWEN3_PTO="${SIM_W5_QWEN3_PTO:-0}"
 SIM_W5_MANAGED_SERVING="${SIM_W5_MANAGED_SERVING:-0}"
+SIM_W5_UFLOW_POLICY="${SIM_W5_UFLOW_POLICY:-0}"
 SIM_W5_MODEL_IO="${SIM_W5_MODEL_IO:-bulk}"
 SIM_W6_TEST_DEEPSEEK_HISTORY_DIR="${SIM_W6_TEST_DEEPSEEK_HISTORY_DIR:-}"
 SIM_W5_MANAGED_CONNECT="${SIM_W5_MANAGED_CONNECT:-tcp:10.0.0.1:9700}"
@@ -599,6 +600,11 @@ validate_w5_pto_ub_gm_probe() {
 }
 
 validate_w5_managed_serving() {
+  if [[ "$SIM_W5_UFLOW_POLICY" != 0 &&
+        ( "$SIM_W5_UFLOW_POLICY" != 1 || "$SIM_W5_MANAGED_SERVING" != 1 ) ]]; then
+    trace "FAIL: UFlow policy requires managed serving"
+    return 1
+  fi
   case "$SIM_W5_MANAGED_SERVING" in
     0)
       return 0
@@ -1111,6 +1117,7 @@ export SIM_W5_RUN_ID="$RUN_ID_BASE"
 export SIM_W5_PTO_UB_GM_PROBE="$SIM_W5_PTO_UB_GM_PROBE"
 export SIM_W5_QWEN3_PTO="$SIM_W5_QWEN3_PTO"
 export SIM_W5_MANAGED_SERVING="$SIM_W5_MANAGED_SERVING"
+export SIM_W5_UFLOW_POLICY="$SIM_W5_UFLOW_POLICY"
 export SIM_W5_MODEL_IO="$SIM_W5_MODEL_IO"
 export SIM_W5_PYPTO_WORKER="${SIM_W5_PYPTO_WORKER:+$pypto_entry}"
 export SIM_W5_PYPTO_CONFIG="${SIM_W5_PYPTO_WORKER:+/work/w5-worker.json}"
@@ -1460,6 +1467,10 @@ start_w5_managed_service() {
   if ! kill -0 "\$W5_MANAGED_WORKER_PID" >/dev/null 2>&1; then
     log "FAIL: managed OBMM provider worker exited node=\$node"
     return 1
+  fi
+  if [ "\$SIM_W5_UFLOW_POLICY" = 1 ]; then
+    /bin/uf-policy admit-serving "\$SIM_W5_MANAGED_CONNECT" \
+      "\$LINQU_UB_NODE_COUNT" "\$SIM_W5_MANAGED_PROVIDER_INCARNATION_BASE" || return 1
   fi
   log "managed_service ready node=\$node incarnation=\$incarnation bootstrap_generation=\$SIM_W5_MANAGED_BOOTSTRAP_GENERATION connect=\$SIM_W5_MANAGED_CONNECT aperture_base=\$SIM_W5_MANAGED_APERTURE_BASE aperture_size=\$SIM_W5_MANAGED_APERTURE_SIZE allocation_policy=node-partitioned-kernel-probed"
   return 0
@@ -2296,6 +2307,21 @@ build_w4_initramfs() {
   stage_w5_serving_requests_file || return 1
   stage_model_direct_token_table || return 1
   stage_deepseek_history_checkpoint || return 1
+  if [[ "$SIM_W5_UFLOW_POLICY" == 1 ]]; then
+    local policy_root="${UFLOW_ROOT:-${ROOT_DIR:h:h:h}/UFlow}"
+    local policy_bin="${UFLOW_POLICY_BIN:-}"
+    if [[ -z "$policy_bin" && "$(uname -sm)" == "Linux aarch64" &&
+          -f "$policy_root/Cargo.toml" ]]; then
+      (cd "$policy_root" && cargo rustc --locked --release -p uf-ub-sim-agent \
+        --bin uf-policy --target-dir "$OUT_DIR/uflow" -- -C target-feature=+crt-static) || return 1
+      policy_bin="$OUT_DIR/uflow/release/uf-policy"
+    fi
+    if [[ ! -x "$policy_bin" ]]; then
+      trace "FAIL: set UFLOW_ROOT or supply a static AArch64 UFLOW_POLICY_BIN"
+      return 1
+    fi
+    install -m 755 "$policy_bin" "$RUN_INITRAMFS_DIR/bin/uf-policy" || return 1
+  fi
   write_w4_initramfs_runner || return 1
   (
     cd "$RUN_INITRAMFS_DIR"
@@ -2800,6 +2826,9 @@ validate_node_log() {
 
   if [[ "$SIM_W5_MANAGED_SERVING" == "1" ]]; then
     local expected_managed_steps="${SIM_W5_SERVING_DECODE_STEPS_TOTAL:-$SIM_QWEN3_GUEST_DECODE_STEPS}"
+    if [[ "$SIM_W5_UFLOW_POLICY" == 1 ]]; then
+      assert_log_count "$log_file" "^UFLOW_ADMISSION control=mem_service providers=$SIM_W5_CLUSTER_NODE_COUNT epoch=[1-9][0-9]* base=$SIM_W5_MANAGED_PROVIDER_INCARNATION_BASE queries=1" 1 "$node_id policy admission" || return 1
+    fi
 
     assert_log_has "$log_file" "\\[w4guest8:initramfs\\] managed_service ready node=$((idx - 1)) .*allocation_policy=node-partitioned-kernel-probed" "$node_id managed service readiness" || return 1
     if [[ "$SIM_UAPI_W5_PROFILE" == qwen3_8_27b_pypto ]]; then
