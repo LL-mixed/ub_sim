@@ -2153,9 +2153,10 @@ extern "C" __aicore__ __attribute__((always_inline)) void kernel_entry(
                       BLayout::RowMajor, 1, K>;
     using MatB = Tile<TileType::Mat, int8_t, K, TileN,
                       BLayout::ColMajor, K, TileN, SLayout::RowMajor, 512>;
-    using Left = TileLeft<int8_t, 1, K, 1, K>;
+    using Left = TileLeft<int8_t, 16, K, 1, K>;
     using Right = TileRight<int8_t, K, TileN, K, TileN>;
-    using Acc = TileAcc<int32_t, 1, TileN, 1, TileN>;
+    // TGEMV advances block columns by a full fractal even for one valid row.
+    using Acc = TileAcc<int32_t, 16, TileN, 1, TileN>;
 
     GlobalA global_a(activation + block * K);
     GlobalB global_b(weight + block * K * N + tile_n * TileN);
