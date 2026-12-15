@@ -2663,6 +2663,7 @@ start_node() {
       experimental_features="${experimental_features:+${experimental_features},}npu"
     fi
   elif [[ "$APPEND_EXTRA" == *"linqu_obmm_gsva=1"* ||
+          "$APPEND_EXTRA" == *"linqu_mem_service_obmm_provider_conformance=1"* ||
           "$APPEND_EXTRA" == *"linqu_gva_direct=1"* ||
           "$APPEND_EXTRA" == *"linqu_gsva_query=1"* ||
           "$APPEND_EXTRA" == *"linqu_ssd_gsva_test=1"* ]]; then
@@ -3014,8 +3015,8 @@ run_iteration() {
   local nodeb_log_link="$OUT_DIR/ub_nodeB.apps.${iter}.log"
   local nodea_qemu_log_link="$OUT_DIR/ub_nodeA.apps.${iter}.qemu.log"
   local nodeb_qemu_log_link="$OUT_DIR/ub_nodeB.apps.${iter}.qemu.log"
-  local nodea_pid_file="$OUT_DIR/ub_nodeA.apps.${iter}.pid"
-  local nodeb_pid_file="$OUT_DIR/ub_nodeB.apps.${iter}.pid"
+  local nodea_pid_file="$OUT_DIR/ub_nodeA.apps.${RUN_ID}.${iter}.pid"
+  local nodeb_pid_file="$OUT_DIR/ub_nodeB.apps.${RUN_ID}.${iter}.pid"
   local nodea_qmp="$QMP_DIR/nodeA.${iter}.sock"
   local nodeb_qmp="$QMP_DIR/nodeB.${iter}.sock"
   local nodea_serial="$SERIAL_DIR/nodeA.${iter}.sock"

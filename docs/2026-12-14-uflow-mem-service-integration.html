@@ -1,0 +1,1130 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>UFlow 与 mem_service 整合方案 · P0 依赖审查</title>
+<style>
+:root{
+ --ink:#132e35;--muted:#4e656a;--navy:#0a2b33;--teal:#08675e;--accent:#92e4c3;
+ --rule:#d8e2df;--paper:#f5f7f5;--red:#952f23;--gold:#845006;
+ --code:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+ --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:84px}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.76 var(--sans);text-rendering:optimizeLegibility}
+a{color:var(--teal);text-decoration:underline;text-underline-offset:3px;text-decoration-color:#8fbcb0}
+a:hover{color:#05443f;text-decoration-color:currentColor}
+button,input,select{font:inherit;color:inherit}
+button,select{cursor:pointer}
+:focus-visible{outline:3px solid #d3871c;outline-offset:3px}
+code,.mono,.stat strong,.kicker,.phase,.date{font-family:var(--code);font-variant-numeric:tabular-nums}
+code,.mono,td,th,li,p{overflow-wrap:anywhere}
+code{font-size:.89em;background:#e8efed;padding:.1em .3em;border-radius:4px}
+h1,h2,h3,h4,p,ol,ul,figure,pre{margin:0}
+h1,h2,h3,h4{line-height:1.35;letter-spacing:-.02em}
+h2{font-size:clamp(25px,2.4vw,32px)}
+h3{font-size:21px;margin:32px 0 11px}
+h4{font-size:17px}
+p+p{margin-top:12px}
+.wrap{width:min(1140px,92%);margin:0 auto}
+.top{background:#fff;border-bottom:1px solid var(--rule);position:sticky;top:0;z-index:10}
+.top .wrap{display:flex;align-items:center;gap:26px;min-height:64px}
+.brand{font-size:16px;font-weight:720;letter-spacing:-.025em;white-space:nowrap;display:flex;align-items:center;gap:10px}
+.mark{display:grid;grid-template-columns:repeat(2,10px);gap:3px;transform:rotate(-4deg)}
+.mark i{height:10px;background:#0b7567;border-radius:2px}
+.mark i:nth-child(2){background:#81c7ae}.mark i:nth-child(3){background:#17434b}
+nav{display:flex;align-items:center;gap:23px;margin-left:auto;white-space:nowrap;overflow-x:auto;scrollbar-width:thin}
+nav a,.brand{color:#244248;text-decoration:none}
+nav a{font-size:14px;line-height:2.8}
+nav a:hover,nav a.active{color:var(--teal);box-shadow:inset 0 -2px var(--teal)}
+.print{background:#fff;white-space:nowrap;border:1px solid #afc5bf;border-radius:6px;padding:5px 13px;font-size:14px}
+.print:hover{background:#f1faf6}
+.hero{background:var(--navy);color:white;padding:53px 0 49px}
+.hero-grid{display:grid;grid-template-columns:1.75fr 1fr;gap:65px;align-items:center}
+.kicker,.date{font-weight:600;letter-spacing:.07em;color:var(--teal);font-size:13px}
+.hero .kicker{color:var(--accent);margin-bottom:13px}
+h1{font-size:clamp(32px,3.55vw,48px);font-weight:680;line-height:1.2}
+h1 .name{display:block;color:#f8fffc;margin-bottom:8px;letter-spacing:-.04em}
+.hero .lead{max-width:660px;color:#d9ebe7;margin-top:22px;font-size:17px;line-height:1.85}
+.hero code{background:#1b4549;color:#eefbf7}
+.route{border-left:1px solid #41626a;padding-left:34px}
+.route .hop{position:relative;padding-left:29px;padding-bottom:22px}
+.route .hop:last-child{padding-bottom:0}
+.hop:before{content:"";position:absolute;left:1px;top:9px;width:9px;height:9px;border-radius:50%;border:2px solid #91dbbe;background:var(--navy);z-index:1}
+.hop:nth-child(2):before{background:#91dbbe}
+.hop:not(:last-child):after{content:"";position:absolute;left:7px;top:21px;height:calc(100% - 9px);border-left:1px dashed #7daaa7}
+.hop strong{display:block;font:600 16px/1.7 var(--code);color:var(--accent)}
+.hop span{display:block;color:#dae9e8;font-size:14px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);background:#fff;border:1px solid var(--rule);border-top:0;border-radius:0 0 10px 10px;overflow:hidden}
+.stat{padding:21px 24px}
+.stat+.stat{border-left:1px solid var(--rule)}
+.stat strong{display:block;font-size:30px;line-height:1.35;letter-spacing:-.05em;color:var(--teal)}
+.stat small{font-size:13px;color:var(--muted);display:block}
+.stat.problem strong{color:var(--red)}
+.stat b{font-size:15px;display:block;margin:4px 0 0}
+main{padding-bottom:32px}
+section{padding:43px 0 7px}
+section+section{margin-top:29px;border-top:1px solid #cbd9d6}
+.section-head{display:flex;align-items:baseline;gap:14px;margin-bottom:14px;flex-wrap:wrap}
+.section-head .kicker{font-size:12px;letter-spacing:.08em}
+.intro{color:#39565b;font-size:16px;max-width:980px;margin-bottom:20px}
+.table-shell{border:1px solid var(--rule);background:white;overflow:auto;border-radius:9px;margin:12px 0}
+table{width:100%;border-spacing:0;border-collapse:collapse;font-size:14px;line-height:1.65;text-align:left}
+th{font-size:13px;color:#3b5c5b;background:#e8efec;font-weight:650;vertical-align:middle}
+th,td{padding:13px 15px;border-bottom:1px solid var(--rule)}
+td{vertical-align:top}
+tr:last-child td{border-bottom:0}
+tr:hover td{background:#f7fbf9}
+td code{background:transparent;padding:0;font-size:.95em}
+td:first-child{font-weight:600}
+.note,.src,figcaption{font-size:13px;line-height:1.78;color:var(--muted)}
+.src{display:flex;gap:5px 17px;flex-wrap:wrap;margin-top:13px}
+.note{margin-top:9px}
+.src a{color:#285d57}
+.tag{display:inline-block;font-size:12px;line-height:1.55;padding:2px 8px;white-space:nowrap;font-weight:630;letter-spacing:.01em;border-radius:4px;background:#e0f3e9;color:#075e48}
+.amber{background:#fcf0d7;color:var(--gold)}.red{color:var(--red);background:#fae8e4}.slate{background:#e8eff3;color:#375775}
+.callout{border-left:4px solid #187864;background:#e6f3ed;padding:18px 22px;margin-top:19px;border-radius:0 7px 7px 0}
+.callout p{font-size:15px}
+.callout h4{margin-bottom:6px}
+.callout.warn{border-color:#bd6d2b;background:#fcf1df}
+.callout.warn h4{color:#734313}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+.box{padding:22px 24px;border:1px solid var(--rule);background:#fff;border-radius:9px;min-width:0}
+.box h3{margin:0 0 10px;font-size:19px}
+.box p,.box li,.steps p{font-size:15px}
+.box h4{margin:0 0 8px}
+ul,ol{padding-left:1.25em}
+li+li{margin-top:6px}
+li::marker{color:var(--teal);font-weight:700}
+.test-chart{padding:21px 24px;background:white;border-radius:9px;border:1px solid var(--rule);margin:14px 0}
+.bar-row{display:grid;grid-template-columns:205px minmax(100px,1fr) 155px;gap:18px;align-items:center;font-size:14px;font-weight:600}
+.bar-row+.bar-row{margin-top:14px}
+.bar{height:16px;border-radius:3px;display:flex;overflow:hidden;gap:2px}
+.bar i{flex:1;background:#15816d;border-radius:1px}.bar i.bad{background:repeating-linear-gradient(130deg,#ae4731 0,#ae4731 4px,#c46349 4px,#c46349 7px)}
+.count{text-align:right;font-family:var(--code);font-size:13px}
+.risk{color:var(--red)}
+.evidence{margin:15px 0;border:1px solid var(--rule);border-radius:8px;background:#fff}
+.evidence>summary{padding:13px 18px;font-weight:620;font-size:15px}
+summary{cursor:pointer;color:var(--teal)}
+.evidence>div{padding:2px 18px 17px}
+pre{background:#102f36;color:#e3f2ef;padding:17px 19px;font:13px/1.7 var(--code);white-space:pre-wrap;overflow-wrap:anywhere;border-radius:6px}
+.diagram{margin:18px 0 15px;background:#fff;border:1px solid var(--rule);padding:24px;border-radius:10px}
+.diagram .apps{display:flex;align-items:center;justify-content:center;gap:16px;flex-wrap:wrap;line-height:1.5;font-weight:650;font-size:16px}
+.diagram .apps span+span{border-left:1px solid #aebfba;padding-left:16px}
+.diagram .down{font-size:13px;color:#486562;text-align:center;padding:11px 0}
+.flow-grid{display:grid;grid-template-columns:1fr 62px 1.24fr 62px 1fr;align-items:stretch}
+.layer{border:1px solid #c4d7d2;border-radius:8px;padding:16px;background:#f0f7f4}
+.layer b,.layer span{display:block}
+.layer b{font-size:18px;margin-bottom:5px}
+.layer span{color:#3f5b5e;font-size:14px}
+.layer.auth{background:#103d42;color:white;border-color:#103d42}
+.layer.auth span{color:#d8e9e5}
+.link{display:flex;flex-direction:column;align-items:center;justify-content:center;color:#40615f;font-size:12px}
+.link b{color:#117361;font-size:22px;line-height:1.25}
+.payload{border:1px dashed #87b3a5;padding:11px 15px;display:flex;align-items:center;justify-content:center;gap:17px;border-radius:6px;color:#0f5f53;background:#f3fbf7;font-size:14px}
+.payload strong{text-align:center}
+.arrow{flex:1;max-width:165px;border-top:2px solid #378975;position:relative}
+.arrow:after{content:"";position:absolute;right:0;top:-5px;border-top:2px solid #378975;border-right:2px solid #378975;transform:rotate(45deg);width:6px;height:6px}
+.diagram figcaption{text-align:center;margin-top:13px}
+.steps{padding:0;list-style:none;position:relative;margin:15px 0;counter-reset:step}
+.steps li{display:grid;grid-template-columns:40px 1fr;gap:14px;align-items:start;counter-increment:step}
+.steps li+li{margin-top:15px}
+.steps li:before{content:counter(step);display:grid;place-content:center;background:#d9ede5;color:#085944;font:600 15px/1 var(--code);width:34px;height:34px;border-radius:50%;margin-top:1px}
+.steps h4{margin:3px 0 3px}
+.steps p{color:#405a61}
+.timeline{list-style:none;padding:0;margin:18px 0}
+.timeline li{position:relative;border-left:1px solid #9dbbb5;display:grid;grid-template-columns:62px 1fr;gap:13px;margin:0 0 0 8px;padding:0 0 25px 24px}
+.timeline li:last-child{border-color:transparent;padding-bottom:0}
+.timeline li:before{content:"";position:absolute;left:-6px;top:6px;width:9px;height:9px;background:var(--paper);border-radius:50%;border:1px solid #367965}
+.timeline li:first-child:before{background:#126b5c;border-color:#126b5c}
+.phase{font-size:17px;font-weight:700;color:var(--teal);line-height:1.5}
+.timeline p{font-size:15px;line-height:1.8}
+.timeline p+p{margin-top:4px}
+.timeline h4{margin:0 0 6px}
+.timeline b{color:var(--teal)}
+.filters{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:15px 0}
+input,select{font-size:14px;min-height:42px;padding:8px 11px;border:1px solid #b6c8c3;background:white;border-radius:6px;max-width:100%}
+input{flex:1;min-width:160px}
+.filters output{font-size:14px;font-weight:620}
+.files{max-height:640px;margin-top:0}
+.files th{position:sticky;top:0;z-index:1}
+.files td,.files th{padding:10px 12px}
+.files summary{font-family:var(--code);font-size:13px;font-weight:500;overflow-wrap:anywhere}
+.files tr[hidden]{display:none}
+.fileinfo{font-size:12px;margin:9px 0 5px}
+.fileinfo p{margin:3px 0;overflow-wrap:anywhere;font-weight:400}
+.fileinfo .mono{display:block}
+.hashes{font-size:12px;font-family:var(--code)}
+.footer{background:#e7eeeb;color:#425d60;font-size:13px;padding:20px 0;margin-top:15px}
+.tight{white-space:nowrap}
+.topline{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.sr{position:absolute;width:1px;height:1px;clip:rect(0,0,0,0);overflow:hidden}
+@media(max-width:980px){
+ .top .wrap{gap:14px}.brand{font-size:15px}nav{gap:15px}.hero-grid{gap:25px;grid-template-columns:1.7fr 1fr}
+ .stat{padding:18px 16px}.stat strong{font-size:26px}
+ .flow-grid{grid-template-columns:1fr 52px 1.25fr 52px 1fr}
+ .layer{padding:14px 12px}.route{padding-left:19px}
+}
+@media(max-width:780px){
+ html{scroll-padding-top:103px}.wrap{width:91%}.top .wrap{flex-wrap:wrap;gap:0;min-height:0;padding:10px 0 0}
+ nav{order:3;flex:0 0 100%;gap:21px;justify-content:flex-start}.print{margin-left:auto;font-size:13px}
+ .hero{padding:33px 0 31px}.hero-grid,.two{grid-template-columns:1fr;gap:17px}.hero .lead{font-size:16px;margin-top:16px}
+ .route{display:none}.stat strong{font-size:25px}.stats{grid-template-columns:1fr 1fr}.stat:nth-child(3){border-left:0}.stat:nth-child(n+3){border-top:1px solid var(--rule)}
+ .stat small{font-size:12px}.stat b{font-size:14px}.stat{padding:14px}
+ h3{font-size:19px;margin-top:25px}section{padding-top:28px}section+section{margin-top:20px}
+ .section-head{gap:5px;flex-direction:column}.intro,body{font-size:15px}
+ .box,.diagram,.test-chart{padding:16px}.callout{padding:14px 16px}
+ .table-shell:not(.files) table{min-width:650px}.table-shell.narrow table{min-width:525px}
+ .files table{min-width:675px}
+ .bar-row{grid-template-columns:1fr auto;gap:5px 10px}.bar{grid-area:2/1/3/3;height:12px}
+ .count{font-size:12px}.flow-grid{grid-template-columns:1fr}.link{flex-direction:row;gap:8px;min-height:38px}.link b{transform:rotate(90deg)}
+ .payload{gap:7px;padding:10px;font-size:13px}.payload strong{max-width:160px}
+ .diagram .apps{font-size:14px;gap:8px}.diagram .apps span+span{padding-left:8px}
+ .timeline li{grid-template-columns:34px 1fr;padding-left:14px;gap:7px}.timeline h4 .tag{margin-top:5px}
+ .filters{gap:8px}.filters input{flex-basis:100%}.filters select{max-width:55%}
+}
+@media(max-width:700px){
+ #candidate .checks table{min-width:0!important}
+ #candidate .checks thead{display:none}
+ #candidate .checks tr,#candidate .checks td{display:block;width:100%}
+ #candidate .checks td:first-child{padding-bottom:0;border-bottom:0;color:var(--teal)}
+ #candidate .checks td+td{padding-top:5px}
+}
+@media print{
+ @page{size:A4;margin:13mm}
+ *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ body{background:white;font-size:10pt;line-height:1.55}.wrap{width:100%}
+ .top,.filters,.print{display:none}.hero{padding:20px}.hero-grid{grid-template-columns:1fr}.route{display:none}
+ h1{font-size:24pt}h1 .name{display:inline}.hero .lead{margin-top:12px;font-size:11pt}
+ section{padding:14px 0 0}section+section{margin-top:15px}
+ h2{font-size:16pt}h3{font-size:13pt;margin-top:15px}h4{font-size:11pt}h1,h2,h3,h4,summary{break-after:avoid}
+ .intro,.box li,.box p,.steps p,.timeline p,.callout p{font-size:10pt}.src,.note,figcaption{font-size:8pt}
+ .stat{padding:9px}.stat strong{font-size:18pt}.stat small,.stat b{font-size:8pt}
+ .diagram,.box,.test-chart,.callout,tr,.timeline li,.steps li{break-inside:avoid}
+ .table-shell,.files{overflow:visible;max-height:none}.table-shell table,.files table{min-width:0!important}
+ td,th,.files td,.files th{font-size:8.5pt;padding:6px 7px}.tag{font-size:8pt}.files summary{font-size:7.8pt}
+ .files th{position:static}.files tr[hidden]{display:table-row!important}
+ .fileinfo{display:none}.evidence>div{display:block!important}
+ .evidence{break-inside:auto}.kicker{font-size:9pt}.hashes{font-size:7pt}.layer b{font-size:11pt}.layer span{font-size:9pt}
+ .two{grid-template-columns:1fr 1fr}.bar-row{grid-template-columns:160px 1fr 135px}
+ pre{font-size:8pt}.flow-grid{grid-template-columns:1fr 45px 1.24fr 45px 1fr}.link{flex-direction:column}.link b{transform:none}
+ a{text-decoration:none}a[href^="http"]{color:#165c52}
+}
+</style>
+</head>
+<body>
+<header class="top">
+<div class="wrap"><a class="brand" href="#start"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>UFlow × mem_service</a>
+<nav aria-label="报告目录"><a href="#candidate">P0 实测</a><a href="#audit">原补丁</a><a href="#conflicts">冲突</a><a href="#design">目标架构</a><a href="#modules">模块取舍</a><a href="#roadmap">实施计划</a><a href="#inventory">文件清单</a></nav>
+<button type="button" class="print" id="print">打印报告</button></div>
+</header>
+<header class="hero" id="start">
+<div class="wrap hero-grid">
+<div><div class="kicker">架构决策与实测　/　2026.12.15</div>
+<h1><span class="name">UFlow 与 mem_service</span>整合方案</h1>
+<p class="lead">建议由 <strong>mem_service</strong> 统一授权、发布和回收，<strong>UFlow</strong> 负责规划与编排。双 Guest 对象共享已通过。受管读写默认关闭，真实租约尚待端到端验证。</p></div>
+<div class="route" aria-label="建议的职责划分">
+<div class="hop"><strong>UFlow</strong><span>生成放置建议与传输计划</span></div>
+<div class="hop"><strong>mem_service</strong><span>唯一决定资源授权和版本可见性</span></div>
+<div class="hop"><strong>Provider / uf-agent</strong><span>执行数据操作，返回硬件完成证据</span></div>
+</div></div></header>
+<main class="wrap">
+<div class="stats" aria-label="P0 候选版实测">
+<div class="stat"><strong>2 / 2</strong><b>候选补丁重放通过</b><small>干净检出，逐文件核验 31 个路径</small></div>
+<div class="stat"><strong>62 / 62</strong><b>QEMU 单元检查通过</b><small>10 个程序，含缓存、写回和回收</small></div>
+<div class="stat"><strong>2 × 64 KiB</strong><b>双 Guest 对象共享</b><small>同一地址跨代复用，4 个读视图</small></div>
+<div class="stat"><strong>0</strong><b>退出时存活的对象</b><small>两端引用、在途和内核导入导出归零</small></div>
+</div>
+<section id="candidate">
+<div class="section-head"><span class="kicker">12.15 · 候选版</span><h2>双 Guest 跑通了同一地址的两次分配</h2></div>
+<p class="intro">在 Linux AArch64 验证机重建 QEMU、内核、驱动与 initramfs。提供方发布两份 64 KiB 对象，读取方每轮分别核验偏移 128 和 4224 的两个 512 字节视图。地址复用后，旧引用无法读取新内容。</p>
+<div class="table-shell narrow"><table><thead><tr><th>运行轮次</th><th>分配代次</th><th>相同的虚拟基址</th><th>QEMU 翻译的首个物理页</th><th>读取方映射编号</th></tr></thead><tbody>
+<tr><td>第一轮</td><td>1</td><td><code>0x700000000000</code></td><td><code>0x1bf800000</code></td><td>4、5</td></tr>
+<tr><td>第二轮</td><td>5</td><td><code>0x700000000000</code></td><td><code>0x1c0600000</code></td><td>7、8</td></tr>
+</tbody></table></div>
+<p class="note">共回收 8 个分配，6 次旧引用拒绝检查、6 次解除映射后的访问检查通过。两端结束时存活对象、引用、在途操作、内核导入和导出句柄均为零。每轮 Guest 日志覆盖两个相邻的物理页。非连续页与跨页访问另用合成页表验证，10 组检查均通过 ASan 和 UBSan。</p>
+<div class="two">
+<div class="box"><h4>为什么第二轮曾经失败</h4><p>旧镜像早于受管 GSVA 路由实现。重建后发现，OBMM 会把已退役对象的编号交给地址完全不同的探测映射。现在只有在旧对象已撤销、访问者全部退出且地址不重叠时，才允许编号复用。旧地址的退役记录始终保留。</p></div>
+<div class="box"><h4>如何避免误报通过</h4><p>验收器分开核对探测映射与实际读取视图。它要求探测映射的发布、地址、编号和退役逐项匹配。启动器为 OBMM 测试开启 GSVA 路由，异常退出时按运行编号清理本次进程。</p></div>
+</div>
+<h3>已验证的范围</h3>
+<div class="table-shell checks"><table><thead><tr><th style="width:22%">检查</th><th>结果与边界</th></tr></thead><tbody>
+<tr><td>源码与版本锁</td><td>从带上下文的完整补丁移植。按原基线生成独立候选锁，使用 UFlow 的 <code>apply_locked_source.py</code> 重放两份补丁并通过 <code>--check</code>。主仓库 14 个路径、QEMU 17 个路径与远端构建目录逐文件核对。QEMU 基础实现已提交到 <code>7f94afed2f</code>。下方下载包保留提交前的验证快照，包含旧基线的子模块指针。</td></tr>
+<tr><td>散页和读写扩展</td><td>按 backing TID 进行 S1 逐页翻译，保留原连续窗口和主线 URMA 逻辑。读写授权状态归属各 UBC 实例。覆盖边界、跨页、迟到填充、在途撤销、严格响应长度、脏字节、失败后阻止重复写入。构建脚本跟踪 <code>.inc</code> 变化。</td></tr>
+<tr><td>真实 QMP</td><td>分别测试全关、只读、只写、读写均开。使用与 UFlow 锁定字节一致的两个编解码器。8 个畸形或读写域混用的命令被拒绝，18 个无原生绑定的请求返回 <code>denied</code>。探测命令为 <code>python3 -B scripts/check_uflow_qmp.py</code>，从 guest-linux/aarch64 运行。</td></tr>
+<tr><td>双 Guest</td><td>GSVA 地址一致性、OBMM provider 一致性、Memory Service 两轮引用读写均通过。应用完成后由启动器关闭 QEMU，检查无残留进程。使用项目支持的 initramfs 路径。QEMU 的 UFlow 扩展在这些运行中保持默认关闭。</td></tr>
+<tr><td>UFlow 与 SDK</td><td>用 <code>mem_service@8cfcc2ad</code> 重新安装源码 SDK，两个 SDK 示例构建通过。UFlow 的 5 个 pool agent 源文件、OBMM provider 和 GVA 库已静态链接成 AArch64 可执行文件。CPU 平台契约通过，端点由测试替身提供。此次独立链接保留了原构建器对 <code>546985e2</code> 和 53 文件布局的检查，旧构建器仍不接受当前组合。</td></tr>
+<tr><td>Guest 回归</td><td>远端全量发现 784 项，容器内 783 项通过。因缺少磁盘与归档工具跳过的 openEuler 部署检查在同机原生环境单独通过。包含探测映射生命周期在内的 64 项定向测试也通过。</td></tr>
+<tr><td>Rust 工作区</td><td><span class="tag amber">单个版本组合未全绿</span>　仓库 PTO-ISA <code>774f3492</code> 下 1,008 项通过，12 项因 Q8 编译触发行距断言而失败。切换至 Simpler 锁定的 <code>594817f2</code> 后，1,018 项通过，包括前述 12 项，FP4、FP8 数值校验各失败 1 项。后两项在仓库版本下通过。两次均有 16 项既有忽略项。与 12 月 3 日的验证记录一致，未改动算法和依赖版本。</td></tr>
+</tbody></table></div>
+<div class="callout"><h4>下一步要验证真实的授权闭环</h4><p>由统一的 Memory Service 协调器签发有效范围租约，接入 QEMU 读缓存、写暂存与 flush/end，核验目标可见性、撤销、超时后责任与重启恢复。本轮只引入通用代码，保留历史运行环境供复现。旧版 UFlow 的 SDK 构建锁及 A3、A5 平台验收仍待处理。</p></div>
+<p style="margin-top:22px"><a id="download" class="print" style="display:inline-block;background:var(--teal);color:white;padding:10px 18px;text-decoration:none" download="uflow-p0-candidate-20261215.zip" href="data:application/zip;base64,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">下载 P0 候选补丁包 ↓</a></p>
+<p class="note">离线可用。压缩包包含两份补丁、独立源码锁、双 Guest 运行配置、实测 JSON 回执及复核说明。仅应用于下列基线的干净检出，禁止与历史分层补丁叠加。</p>
+<details class="evidence"><summary>候选源码和构建产物的完整校验值</summary><div>
+<pre>ub_sim        b2cc2286d6448701aa679bfcf4889af4ea08d57e
+应用后 tree   c6c57784a2a6a27d07afeaea531f6d96b5257b88
+QEMU          170fe66e05d0e97ff8ca06966dd3a05c93413712
+应用后 tree   5535f5b3c65083ccdc18f0d3b2062881c7104172
+kernel_ub     c2def7c931e6451d89727dec0c6f892abe28ba00
+mem_service   8cfcc2ad5b0365ee7e5874d74c640258d61a2ed3
+
+SHA-256
+ZIP           b86331b25b004ce9eff239d541856b9c575e491033f57096d7dd0cedd6da8512
+QEMU ELF      9a404dec1ea562b2310495658dbb46f09ac32271f8dac51d3f10c3b9c9b9ad9a
+Image         11835a1c8e5757bdd8905607639f40d39fe824aafd1f27c5bfd699a1dd446cbd
+linqu driver  d41143de2e4087a14ff68d34f0a9b230d33e264f0b4e4a4c62d7aaa7bce54488
+initramfs     1ff5cc4dcc62d3f1c75ab8d030261a484555c44a972d5a1c51b7cd469c71b7fe
+pool-agent    4cc821aac9bf5fa021f51fa52fb4805b5c1d913726f258d6a04aa4bf442df307</pre>
+<p class="note">pool-agent 只做了独立链接验证。构建产物未打包进补丁。历史锁的身份和当前候选锁请分别核对。</p></div></details>
+</section>
+<section id="audit">
+<div class="section-head"><span class="kicker">12.14 · 原始基线</span><h2>移植前，哪些已经合入，哪些还缺</h2></div>
+<p class="note">以下差异、冲突与末尾 85 个文件的清单均保留首次审查快照。原补丁目标文件命中 0 / 85，112 个差异块都可正向应用，Git 文本冲突为 0。原始完整补丁使 3 个测试夹具编译失败，12 月 15 日候选版已解决。</p>
+<p class="intro">按当前提交逐文件核对内容与模式，再逐块检查正向和反向应用。两个仓库都有可复用的基础能力，两个补丁提供的具体增量都尚未完整合入。针对补丁涉及的文件，当前树中也未发现同一目标 Git 内容对象移到了其他路径。</p>
+<div class="table-shell"><table>
+<thead><tr><th>依赖与版本</th><th>补丁内容</th><th>当前代码相对锁定基线</th><th>实际试合并结果</th></tr></thead>
+<tbody>
+<tr><td style="width:22%"><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch">ub_sim.patch</a><br><code>abeec108 → b2cc2286</code></td><td>74 个新增文件<br><code>+14,456 / −0</code></td><td>主线前进 12 个提交。74 个目标路径均缺失，补丁没有改写现有文件或 gitlink。</td><td><span class="tag">74 个均可新增</span><br>新增文件全部与锁定内容相同。整棵树随主线变化。</td></tr>
+<tr><td><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch">qemu-managed-pool.patch</a><br><code>f2ef54f4 → 170fe66e</code></td><td>6 个新增、5 个修改<br><code>+1,417 / −13</code></td><td>主线前进 2 个提交。3 个待修改文件仍与基线相同，另 2 个文件有主线改动。</td><td><span class="tag amber">9 / 11 匹配旧哈希</span><br>2 个同文件改动均保留。需更新对应源码及构建证据。</td></tr>
+</tbody></table></div>
+<div class="note">“已合入”按补丁目标内容计。新增文件按路径检查，已有文件同时检查基线、当前、历史补丁结果和试合并结果。下表另外列出当前代码中功能相近的部分。</div>
+<h3>可以沿用的基础，以及仍需移植的能力</h3>
+<div class="table-shell"><table>
+<thead><tr><th style="width:18%">能力</th><th style="width:34%">当前已具备</th><th>补丁新增或需要适配的部分</th></tr></thead><tbody>
+<tr><td>Guest 启动和管理</td><td>已有 <code>qemu_ub_common.sh</code>、openEuler 启动准备、按运行创建的镜像和清理流程。已有 <code>ub-smi</code> 元数据部署。</td><td>缺少 UFlow 任务资源控制、双 Guest 分组、SDK 探针、串口与 QMP 对账。复用当前启动函数，核对 initramfs 与 openEuler 的节点参数和部署内容。</td></tr>
+<tr><td>GSVA 地址翻译</td><td>现有代码已区分 direct-home 路由与远端窗口，已有 backing token 和严格 I/O。CPU 翻译仍用 <code>route-&gt;local_pa + offset</code>。</td><td>缺少按 backing TID 进行 S1 逐页翻译的 <code>ummu_dma_s1_translate_page</code>。同时要检查页几何、整页边界和地址溢出，保留旧连续窗口行为。</td></tr>
+<tr><td>受管读缓存</td><td>已有 GSVA 一致性消息、token 轮换和 CPU window 回调。</td><td>缺少 R 授权、受限 8 MiB 缓存、跨失效事件丢弃迟到填充、在途耗尽与撤销回执。启用功能后仍需逐次核对授权。</td></tr>
+<tr><td>受管写与回收</td><td>已有严格读写、映射解除、退役和 <code>gsva_strict_io_depth</code> 防护。</td><td>缺少 W 授权、4 KiB 写暂存、脏位跟踪、严格响应长度检查、flush/end 回执和对关闭、退役、fence 的联动保护。</td></tr>
+<tr><td>资源和版本</td><td><code>mem_service</code> 已有 managed allocation、holder、映射事务、V2 引用和回收确认。</td><td>UFlow 补丁中的 R/W 授权仍假设原 UFlow Catalog 签发。整合时将准入与提交迁至同一个服务，并让 QEMU 验证绑定后的执行凭证。</td></tr>
+<tr><td>可复现运行</td><td>已有构建入口、内核子模块和 guest 锁文件。主线独立 Port CNA 与 URMA segment TID 已落地。</td><td>缺少 UFlow 专用的源码清单、运行配置、进程归属和证据校验。历史任务的标识、二进制和回收记录需留作复现材料。</td></tr>
+</tbody></table></div>
+<div class="src"><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/ub_sim/blob/b2cc2286d6448701aa679bfcf4889af4ea08d57e/guest-linux/aarch64/scripts/qemu_ub_common.sh#L466">Guest 启动与元数据</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/qemu/blob/170fe66e05d0e97ff8ca06966dd3a05c93413712/hw/ub/ub_ubc.c#L14807">当前 GSVA 翻译</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/qemu/blob/170fe66e05d0e97ff8ca06966dd3a05c93413712/hw/ub/ub_ubc.c#L8136">当前读响应处理</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L238">逐页翻译补丁</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/crates/uf-daemon/src/managed_write.rs#L10">现有 W 签发逻辑</a></div>
+<h3>主仓库的 74 个新增文件怎么处理</h3>
+<div class="table-shell narrow"><table><thead><tr><th>按目录归类</th><th>文件</th><th>新增行</th><th>取舍建议</th></tr></thead><tbody>
+<tr><td>工具与脚本 <code>scripts/</code></td><td>32</td><td>7,254</td><td>优先引入 SDK 探针、启动桥接、Guest 分组和通用控制编解码。将绑定历史任务的启动与恢复入口隔离。</td></tr>
+<tr><td>测试 <code>tests/</code></td><td>17</td><td>3,059</td><td>含 16 个测试模块和 1 个散页 C 夹具。与对应功能一起移植并显式加入测试发现。</td></tr>
+<tr><td>内嵌补丁 <code>patches/</code></td><td>11</td><td>2,538</td><td>包含散页、读缓存、写扩展及源码哈希。保留历史来源，当前移植只选择一条补丁路径。</td></tr>
+<tr><td>文档 <code>docs/</code></td><td>9</td><td>1,087</td><td>根目录 2 份、guest 目录 7 份。将通用接口说明与历史验收记录分开维护。</td></tr>
+<tr><td>运行配置 <code>profiles/</code></td><td>5</td><td>518</td><td>核对内核配置、QEMU 源码、私有运行域与历史环境。为新组合发布独立版本的清单。</td></tr>
+</tbody></table></div>
+<p class="note">目录计数包含 <code>scripts/test_uflow_profile_metadata_v2.py</code> 在内的 32 个脚本目录文件。默认从 <code>tests/</code> 发现用例时，需要额外覆盖这份测试。</p>
+</section>
+<section id="conflicts">
+<div class="section-head"><span class="kicker">12.14 · 原补丁的验证结果</span><h2>原补丁能合并，但存在三类集成问题</h2></div>
+<p class="intro">两个顶层补丁都能在隔离索引中应用。旧的锁文件会拒绝当前版本，历史分层补丁有插错位置的风险，完整补丁还暴露了现有测试夹具的依赖缺口。</p>
+<h3>1　两个 QEMU 文件与现有改动重叠</h3>
+<div class="table-shell"><table><thead><tr><th style="width:23%">文件</th><th style="width:32%">主线新增内容</th><th>UFlow 改动与处置</th></tr></thead><tbody>
+<tr><td><code>hw/ub/ub_ubc.c</code></td><td>提交 <code>13a3e118</code> 改动 URMA 读写的 segment TID 传递和目标翻译。基线行号集中在 1756、9583–10703。</td><td>19 个差异块涉及 CPU window、严格回执、QOM、S1 和回收。上下文补丁能保留主线增删行。重新生成此文件和相关编译产物的哈希。</td></tr>
+<tr><td><code>hw/ub/hisi/ubc_msgq.c</code></td><td>同一提交改动接收消息分发，基线约 1106–1116 行。</td><td>补丁只在文件开头增加有界日志。主线改动得到保留，旧源码哈希需要更新。</td></tr>
+</tbody></table></div>
+<p>主线另一个提交 <code>170fe66e</code> 为独立 Port CNA 增加了支持，修改的 9 个路径与补丁没有交集。功能回归仍需覆盖多端口下的 home CNA、目标端点及授权绑定。</p>
+<div class="src"><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/qemu/blob/170fe66e05d0e97ff8ca06966dd3a05c93413712/hw/ub/ub_ubc.c#L9788">URMA 目标翻译</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/qemu/blob/170fe66e05d0e97ff8ca06966dd3a05c93413712/hw/ub/hisi/ubc_msgq.c#L1106">接收分发</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L60">消息队列补丁</a></div>
+<h3>2　历史分层补丁会把代码插到错误位置</h3>
+<p>我在锁定基线和当前 HEAD 上分别重放了两种组合。历史基线上，内嵌读补丁加写增量和两个写文件，重建出的 Git 树与顶层完整补丁完全一致。读补丁已含散页修复。当前 HEAD 上，使用 <code>--unidiff-zero</code> 仍会返回成功，但 <code>ub_ubc.c</code> 出现 49 行删除、49 行新增的位置差异。</p>
+<div class="callout warn"><h4>当前版本应从带上下文的完整补丁拆分移植</h4>
+<p>零上下文补丁把 <code>uflow_mc_publish_alias()</code> 插进了 <code>DEFINE_PROP_UINT64</code> 的参数列表，把属性注册插到了函数外，还把两个 <code>.inc</code> 放进了函数体。应按函数边界移植，重新生成读写增量，逐一核对源码和编译结果。散页修复、内嵌读写补丁和完整补丁存在包含关系，禁止叠加重复应用。</p></div>
+<details class="evidence"><summary>查看实际错位片段与两条重放路径的 Git 树</summary><div>
+<pre>static Property ub_bus_controller_dev_properties[] = {
+    …
+    DEFINE_PROP_UINT64("pto-authorization-timeout-ns", BusControllerDev,
+    if (!uflow_mc_publish_alias(ubc-&gt;ubc_dev, errp)) {
+        return;
+    }
+    if (!uflow_mw_publish_alias(ubc-&gt;ubc_dev, errp)) { return; }
+                       pto_authorization_timeout_ns, …</pre>
+<p class="note">节选自当前版本的零上下文重放结果。两个 alias 调用应位于设备 realize 函数。以下为比较产生的 tree ID，仅用于复核一致性。</p>
+<div class="table-shell narrow"><table><thead><tr><th>输入</th><th>完整补丁</th><th>历史分层重放</th></tr></thead><tbody>
+<tr><td>锁定基线</td><td class="hashes">1375e10a0355df9c6550f5f72712748d19a78275</td><td class="hashes">1375e10a0355df9c6550f5f72712748d19a78275</td></tr>
+<tr><td>当前 HEAD</td><td class="hashes">3ded80f2f90ba470acab01a253b7c7a133d17945</td><td class="hashes">5a9e84c95bf69c6eefa88aa1ec17dca34e8ce0dd</td></tr>
+</tbody></table></div></div></details>
+<h3>3　完整补丁触发了三项测试夹具编译失败</h3>
+<p>对同一组主线测试做三次对照。每次使用相同测试源码和内核声明，只切换对应的 QEMU 源码。测试从源文件抽取 C 函数并在宿主机编译运行。</p>
+<figure class="test-chart"><div class="bar-row"><span>当前 HEAD</span><div class="bar" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="count ">22 通过 · 0 失败</span></div><div class="bar-row"><span>仅移植 GSVA 散页翻译</span><div class="bar" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="count ">22 通过 · 0 失败</span></div><div class="bar-row"><span>完整 QEMU 补丁</span><div class="bar" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="bad"></i><i class="bad"></i><i class="bad"></i></div><span class="count risk">19 通过 · 3 失败</span></div>
+<figcaption class="note">每格代表一项测试，按通过与失败分组。覆盖 <code>test_gsva_home</code>、<code>test_gsva_import_wire</code>、<code>test_gsva_view_release</code> 和 <code>test_ub_link_rx_budget</code>，三轮均无跳过。</figcaption></figure>
+<div class="table-shell"><table><thead><tr><th style="width:34%">失败用例</th><th style="width:27%">缺少的函数依赖</th><th>移植时补足的验证</th></tr></thead><tbody>
+<tr><td><code>test_cpu_window_returns_faults_and_uses_export_token</code></td><td><code>uflow_mw_cpu_read</code>、<code>uflow_mc_cpu_read</code>、<code>uflow_mc_cpu_write_blocked</code>、<code>uflow_mw_cpu_write</code></td><td>补齐受控 hook，覆盖无授权的严格路径、读缓存命中与受阻写入、读写异常传播。</td></tr>
+<tr><td><code>test_release_preserves_object_and_failure_preserves_mapping</code></td><td><code>ubc_uflow_managed_blocks_close</code></td><td>验证在途授权阻止 unmap，排空后才能解除映射，失败时保留责任。</td></tr>
+<tr><td><code>test_remote_retire_receipt_requires_quarantine_and_drain</code></td><td><code>ubc_uflow_managed_invalidate</code></td><td>验证失效、隔离、排空与退役 ACK 的顺序，保留既有负向断言。</td></tr>
+</tbody></table></div>
+<p class="note">三个错误都发生在测试单独编译的 C 片段中。首次审查还从合并后的源文件中抽取两个实际翻译函数，使用补丁内的 <code>gsva_scatter_harness.c</code> 与 ASan、UBSan 运行，8 组检查通过，包括离散物理页、跨页读写、错误 TID、地址溢出和旧连续窗口。候选版增加了设备身份及大页内偏移检查。</p>
+<div class="src"><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/ub_sim/blob/b2cc2286d6448701aa679bfcf4889af4ea08d57e/guest-linux/aarch64/tests/test_gsva_import_wire.py#L19">CPU window 夹具</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/ub_sim/blob/b2cc2286d6448701aa679bfcf4889af4ea08d57e/guest-linux/aarch64/tests/test_gsva_view_release.py#L488">释放夹具</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/ub_sim/blob/b2cc2286d6448701aa679bfcf4889af4ea08d57e/guest-linux/aarch64/tests/test_gsva_view_release.py#L12">退役夹具</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L11740">散页专项夹具</a></div>
+
+<h3>版本锁和环境检查</h3>
+<div class="table-shell"><table><thead><tr><th style="width:19%">检查对象</th><th style="width:40%">实测或源码核对</th><th>下一步</th></tr></thead><tbody>
+<tr><td>UFlow 锁校验</td><td>两个补丁在原基线都重建出指定 tree，85 个路径的 Git 模式、对象和 SHA-256 匹配。对当前两仓运行官方 <code>--check</code>，均在 HEAD 检查处拒绝。</td><td>保留历史锁。为现有主线创建新锁，重新生成 patch、文件哈希和树摘要。QEMU 的 ELF、编译输入、父配置和控制脚本也要重验。</td></tr>
+<tr><td>Memory Service</td><td><code>546985e2 → 8cfcc2ad</code>，后者多 135 个提交。UFlow 构建器还硬编码旧提交。冻结的 4 个 SDK 源文件中有 3 个变化，另有 OBMM provider 改动。</td><td>使用当前中立 SDK 重新安装和链接。5 个 Guest agent 单元和两个探针在当前源码头文件下通过 AArch64 语法检查，仍需核验安装布局、ABI、链接和运行。</td></tr>
+<tr><td>内核与 Image</td><td>两边锁定的内核均为 <code>c2def7c9</code>。本机已有 Image 内嵌配置的 6 个指定选项均为 <code>y</code>，包括 <code>CONFIG_UB_UMMU_SVA_SEPARATED_PAGES</code>。Image 摘要与历史候选不同。</td><td>保留当前配置，在目标机重新生成构建清单并核验 Image 身份、实际符号和调用证据。仅凭配置无法确认远端运行镜像。</td></tr>
+<tr><td>共享基础代码</td><td><code>gva_manager.c/.h</code> 相对 <code>abeec108</code> 无差异，<code>mem_service/vendor/obmm</code> 为 <code>53011eed</code>，与 UFlow 脚本要求一致。</td><td>沿用经过核对的依赖。在新的模拟器组合上复测同一 Guest 重复导入、视图释放和正常退出。</td></tr>
+</tbody></table></div>
+<div class="src"><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/tools/apply_locked_source.py#L58">源码锁校验入口</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/tools/phasec/build_mem_service_pool.py#L81">构建器的冻结提交校验</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/ub_sim/blob/b2cc2286d6448701aa679bfcf4889af4ea08d57e/guest-linux/aarch64/mem_service.lock#L1">当前 mem_service.lock</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/kernel/blob/c2def7c931e6451d89727dec0c6f892abe28ba00/arch/arm64/configs/openeuler_defconfig#L8381">内核默认配置</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/4f855e7f6c9b2446c211b2541ac4c13a065279d5/docs/shared-pool-framework.md#L126">历史验收边界</a></div>
+<div class="callout"><h4>移植顺序建议</h4><p>先单独提交散页翻译和合成测试。随后按功能重建受管读缓存、受管写与回收保护，同批更新三项测试夹具。在新基线重建 QEMU 和 Guest 证据后，再启用读写扩展。历史证据仍对应原提交和运行环境。</p></div>
+</section>
+<section id="design">
+<div class="section-head"><span class="kicker">设计提案</span><h2>一个控制面，两条独立的数据路径</h2></div>
+<p class="intro">每个对象在所属命名空间中只允许一个逻辑写入权威。UFlow 根据拓扑和代价提出方案，mem_service 负责核对实时版本和容量并提交结果。执行进程持有原生资源，映射访问与显式搬运都直接发生在数据端。</p>
+<figure class="diagram">
+<div class="apps"><span>PyPTO Serving</span><span>vLLM</span><span>DS4 / W5</span><span>Training</span></div>
+<div class="down">应用通过统一的 Memory Service SDK 获取授权，按需调用 UFlow 策略库</div>
+<div class="flow-grid">
+<div class="layer"><b>UFlow 策略库</b><span>拓扑与能力快照<br>放置、预取、淘汰与路径排序<br>Runtime / DAG 依赖</span></div>
+<div class="link">建议<b>⇄</b>快照</div>
+<div class="layer auth"><b>mem_service</b><span>对象、版本、位置、预算<br>租约、意图、发布和回收<br>持久化、幂等重放和故障接管</span></div>
+<div class="link">授权<b>⇄</b>回执</div>
+<div class="layer"><b>uf-agent / Provider</b><span>持有本进程设备资源<br>建立映射、执行传输<br>收集原生完成与可见性证据</span></div>
+</div>
+<div class="down">获得授权后，执行端按范围操作实际数据</div>
+<div class="payload"><span>源端资源</span><i class="arrow"></i><strong>远端映射读写　或　显式传输</strong><i class="arrow"></i><span>目标端资源</span></div>
+<figcaption>建议保留独立仓库。控制面只交换元数据、授权和完成证据，载荷留在 provider 端点。监控读取权威统计与执行 trace。</figcaption></figure>
+<div class="two">
+<div class="box"><h3>为什么选 mem_service</h3><p>现有实现已维护 allocation generation、holder、provider incarnation、映射事务、持久化幂等和回收确认。W5 直接消费这些契约。复用这条路径可以减少对 W5、DS4 和 vLLM 的改造。</p></div>
+<div class="box"><h3>当前的重复决策点</h3><p>UFlow 在底层分配成功后再次登记 backing、预算和 Placement，写入时再由 <code>pool_ranges</code> 推进区间版本。A5 示例还有独立的 Python Catalog。迁移的重点是收拢这些状态写入。</p></div>
+</div>
+<div class="src"><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/crates/uf-daemon/src/catalog.rs#L199">UFlow Catalog</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/crates/uf-daemon/src/mem_service_pool.rs#L433">分配后登记</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/crates/uf-daemon/src/mem_service_pool.rs#L652">区间提交</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/examples/a5_data_process_ldst/contract.py#L17">A5 示例 Catalog</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/ub_sim/blob/b2cc2286d6448701aa679bfcf4889af4ea08d57e/guest-linux/aarch64/libs/lingqu_shmem_pto/w5_managed_object_guest.c#L259">W5 调用路径</a></div>
+<h3>对象身份和物理容量如何统一</h3>
+<div class="table-shell"><table><thead><tr><th style="width:25%">实体</th><th style="width:39%">记录的事实</th><th>唯一写入方或证据来源</th></tr></thead><tbody>
+<tr><td>DataObject / Content Version</td><td>逻辑对象、内容身份和版本。复制同一内容时保留逻辑版本。</td><td>mem_service 创建和提交。既有 V2 引用保留原编码和校验规则。</td></tr>
+<tr><td>Placement / ResourceBinding</td><td>对象的哪个区间，落在哪个节点、介质、allocation 和 offset。记录真实的物理资源代次。</td><td>mem_service 在验证 provider 回执后登记。区分逻辑内容版本和各 backing 自己的物理引用。</td></tr>
+<tr><td>Allocation / Generation</td><td>物理分配、地址范围、home、回收义务。地址复用产生新代次。</td><td>mem_service 做预算与生命周期准入。实际分配和释放由 home provider 执行。</td></tr>
+<tr><td>AccessBinding / Lease</td><td>访问者、绑定代次、权限、有效范围与持有者。映射同一 backing 只增加访问视图。</td><td>mem_service 授权，agent 持有本地句柄和 pin。provider 重启以 incarnation 区分新旧实例。</td></tr>
+<tr><td>TransferPlan / Intent / Event</td><td>计划说明路径与成本，意图绑定准入条件，事件描述执行进度。结果由统一发布事务确认。</td><td>UFlow 生成计划，mem_service 登记意图和提交，执行端产生原生回执。</td></tr>
+</tbody></table></div>
+<p class="note">例如，同一份 1 GiB 的 KV 在 A 的 HBM、C 的 DDR 和 D 的 SSD 各有一个完整副本，B 远程映射 A。目录应显示 1 个对象、3 个 Placement、1 个额外访问视图，物理容量共 3 GiB。工作窗口、暂存区和独立副本按实际分配另行记账。</p>
+<h3>共享池和不可变对象采用两种显式发布模式</h3>
+<div class="two">
+<div class="box"><h4><code>WHOLE_OBJECT</code>　整对象</h4><p>沿用现有 V2 路径。开始写入需要唯一 owner holder，且没有遗留 mapping。<code>BEGIN</code> 推进版本，provider 完成可见性操作后登记视图，确认写映射解除再 <code>SEAL</code>。读者解析、获取并校验完整引用。</p></div>
+<div class="box"><h4><code>RANGE_MANAGED</code>　共享池</h4><p>新增服务端区间仲裁。先保留 UFlow 64 KiB 对齐的租约范围，对实际读写另核对精确字节区间。允许读读共享和不重叠写入，冲突写入或跨未提交版本的读取必须拒绝。未知结果隔离相关范围。</p></div>
+</div>
+<p class="note">以上模式名为拟议接口。在 allocation 创建时固定模式，范围模式需拒绝未携带区间授权的旧写入口。只有本地 pin 时仍需服务端仲裁。现有上限为 128 个 allocation、每个 8 个 holder 和总计 128 个 mapping，若将 1 GiB 拆成独立的 64 KiB allocation 将需要 16,384 个槽位。</p>
+<div class="src"><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/mem_service/blob/8cfcc2ad5b0365ee7e5874d74c640258d61a2ed3/components/mem_service/mem_service_allocation.c#L569">V2 写入前置条件</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/mem_service/blob/8cfcc2ad5b0365ee7e5874d74c640258d61a2ed3/components/mem_service/mem_service_allocation.h#L69">容量上限</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/mem_service/blob/8cfcc2ad5b0365ee7e5874d74c640258d61a2ed3/components/mem_service/mem_service_mapping_owner.h#L67">本地 pin 契约</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/crates/uf-daemon/src/pool_ranges.rs#L119">区间仲裁</a></div>
+<h3>跨节点复制只有一个发布点</h3>
+<p>以 A 节点 HBM 复制到 B 节点 DDR 为例。一次计划可以有多段数据操作，消费者只依赖权威目录确认的发布事件。</p>
+<ol class="steps">
+<li><div><h4>查询与规划</h4><p>UFlow 读取可重建的对象、拓扑与能力快照，提交源版本、目标位置、精确范围和候选路径。只在已登记的物理 Placement 中选择数据源。</p></div></li>
+<li><div><h4>原子准入</h4><p>mem_service 重新核对版本、generation、incarnation、能力和预算。把同一个 <code>operation_id</code>、参数指纹、执行者、源读租约和目标写租约一起登记。准入失败释放确定未使用的预留。</p></div></li>
+<li><div><h4>执行并收集完成证据</h4><p>执行端持有本地 pin，在 Catalog 锁外访问数据。A5 混合路径可使用已注册 HBM 工作窗口，分别记录 Fabric V2 本地步骤和 HCOMM 远端操作。执行端回报字节数、校验值与原生完成。</p></div></li>
+<li><div><h4>确认可见，再提交</h4><p>目标 owner 核实真实 backing 和范围，按路径提交读回或可见性证据。mem_service 校验两端证据和当前代次，原子发布新 Placement。随后唤醒消费者并排空租约。</p></div></li>
+<li><div><h4>处理不确定结果</h4><p>超时后按原操作身份查询。若可能已写入，进入 <code>Unknown</code> 并保留预算、pin 和回收义务。取得真实完成或撤销证据后再提交或隔离回收。旧成功回执在新代次下不得重新授权。</p></div></li>
+</ol>
+<div class="callout"><h4>控制面与热路径的边界</h4><p>一次授权后，允许执行端在批准区间内多次执行 LD/ST 或 DMA。目标为每次已授权访存额外控制面 RPC 为零、控制面转发载荷为零、同一物理资源重复计费为零。当前模拟器 R/W 扩展每台 QEMU 同时仅允许一个活跃 grant，区间并发准入与实际设备并发应分开测量。</p></div>
+</section>
+<section id="modules">
+<div class="section-head"><span class="kicker">设计提案</span><h2>模块取舍与仓库边界</h2></div>
+<p class="intro">两个仓库继续独立维护。UFlow 通过版本化的中立 SDK 依赖 mem_service，平台执行代码通过 provider 契约注册。ub_sim 锁定可重建的依赖组合，负责模拟器集成与验证。</p>
+<div class="table-shell"><table>
+<thead><tr><th style="width:12%">建议</th><th style="width:33%">现有代码</th><th>迁移目标与边界</th></tr></thead><tbody>
+<tr><td><span class="tag">保留</span></td><td>UFlow · <code>uf-core/src/topology.rs</code>、<code>topology/</code>、<code>ddr_cost.rs</code></td><td>抽出 <code>uf-policy</code>。基于节点、介质、链路、带宽和延迟产生放置、预取与淘汰建议。快照带代次，过期后重新规划。</td></tr>
+<tr><td><span class="tag">保留</span></td><td>UFlow · <code>transfer_channel.rs</code>、<code>uf-acl-sys</code>、<code>native/acl_shim</code></td><td>复用队列、流水线和 FFI。明确进程归属，暴露有界执行与排空结果。</td></tr>
+<tr><td><span class="tag">保留</span></td><td>UFlow · <code>trace.rs</code>、<code>trace_api.rs</code>、<code>ui/uflow-monitor</code></td><td>用 operation ID 关联策略、硬件与发布阶段。容量、版本、租约统计从权威服务取数。</td></tr>
+<tr><td><span class="tag">保留</span></td><td>mem_service · <code>records</code>、<code>keys</code>、<code>allocation</code>、<code>object_refs</code>、<code>mapping_owner</code></td><td>保留现有对象身份、V2 引用、holder、映射与本地 pin 语义。新能力按版本协商启用。</td></tr>
+<tr><td><span class="tag">保留</span></td><td>mem_service · <code>provider_directory</code>、<code>catalog_proof</code>、<code>replay_history</code>、<code>wire*</code>、<code>client</code></td><td>统一维护目录、幂等记录、恢复证明和版本化 C API。服务就绪与数据面就绪分别报告。</td></tr>
+<tr><td><span class="tag">保留</span></td><td>mem_service · <code>session</code>、<code>checkpoint_pool</code>、<code>integrations/vllm</code>、<code>supervisor/</code></td><td>保留分片发布、组 pin、故障域副本与恢复。W5、DS4 和 vLLM 继续使用已有 SDK 入口，逐项接入规划能力。</td></tr>
+<tr><td><span class="tag slate">合并</span></td><td>UFlow · <code>catalog.rs</code>、<code>object_service.rs</code></td><td>对象身份进入 mem_service 现有记录和分配表。新增 <code>mem_service_placement.c</code> 表达物理副本与分片。UFlow 侧保留只读投影。</td></tr>
+<tr><td><span class="tag slate">合并</span></td><td><code>ddr_resources.rs</code>、<code>managed_pool.rs</code></td><td>新增 <code>mem_service_resource_budget.c</code> 和 <code>mem_service_managed_pool.c</code>，合并真实 backing 去重、预留、子分配和未决责任。创建超时继续占预算。</td></tr>
+<tr><td><span class="tag slate">合并</span></td><td><code>pool_ranges.rs</code>、<code>managed_read_cache.rs</code>、<code>managed_write.rs</code></td><td>新增 <code>mem_service_range_lease.c</code>。服务端仲裁区间冲突、版本和授权。缓存撤销以及原生 flush/end 的具体实现归执行端。</td></tr>
+<tr><td><span class="tag slate">合并</span></td><td><code>pool_reconciliation.rs</code>、<code>ddr_recovery_*</code>、<code>ddr_managed_authority.rs</code></td><td>通用恢复判定进入现有重放、fencing 与回收流程。原生进程、映射和设备证据由 agent 提供。历史任务的账本、命名空间和 witness 只用于原环境复核。</td></tr>
+<tr><td><span class="tag amber">重构</span></td><td>UFlow · <code>idl.rs</code>、<code>provider.rs</code>、<code>providers/registry.rs</code></td><td>经 <code>uf-mem-service-sys</code> 映射中立 C 契约。Rust 层保留本地句柄和能力快照。由 mem_service 目录核验身份，区分每进程的可用通道与全局注册。</td></tr>
+<tr><td><span class="tag amber">重构</span></td><td><code>transfer_planner.rs</code>、<code>transfer_executor.rs</code>、<code>direct_transfer.rs</code></td><td>拆成候选规划和获准执行。新增 <code>mem_service_transfer_intent.c</code> 管理准入、幂等与提交。明确记录选择的路径，出现不确定的写入结果时阻止自动换路径重发。</td></tr>
+<tr><td><span class="tag amber">重构</span></td><td><code>acl_backend/</code>、<code>ddr_backend.rs</code>、<code>external_ddr.rs</code>、<code>ssd_backend.rs</code>、<code>ssd_direct.rs</code></td><td>保留物理分配、FD broker、进程身份检查、文件 extent 与设备映射。外部资源登记时验证 owner 和代次。全局额度、访问权和版本由服务提交。</td></tr>
+<tr><td><span class="tag amber">重构</span></td><td><code>mem_service_pool.rs</code>、<code>pool_service.rs</code>、<code>sim_object_service.rs</code>、<code>uf-ub-sim-agent</code></td><td>兼容入口转发至统一 SDK。Guest 只负责执行、可见性和真实释放回执。逐步移除重复分配、授权、版本提交与自有幂等日志。</td></tr>
+<tr><td><span class="tag amber">重构</span></td><td><code>sdk/python/uflow/client.py</code>、<code>mem_service_pool_v2.py</code>、<code>event_pipeline.py</code>、<code>stats_service.rs</code></td><td>高层 API 复用统一引用。为事件区分原生完成与已发布。监控在重启后按操作 ID 查询结果，对未知状态禁止推断成功。</td></tr>
+<tr><td><span class="tag amber">重构</span></td><td>A5 · <code>contract.py</code>、<code>pool.py</code>、<code>run_step.py</code>、<code>verify_case.py</code></td><td>替换示例内的 Catalog 和 Region 签发逻辑。保留执行编排、完整 allocation 及 guard 核验、独立验收器。先覆盖双机 DDR，再测七项 LD/ST。</td></tr>
+</tbody></table></div>
+<p class="note">表中 mem_service 既有模块使用去掉 <code>mem_service_</code> 前缀的简称。带“新增”的文件、<code>uf-policy</code>、<code>uf-agent</code> 及 Rust SDK 封装均为建议设计。</p>
+<div class="src"><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/crates/uf-daemon/src/transfer_planner.rs#L35">传输规划</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/crates/uf-daemon/src/providers/local.rs#L61">本地兼容适配器</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/crates/uf-daemon/src/ddr_resources.rs#L22">资源预算</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/mem_service/blob/8cfcc2ad5b0365ee7e5874d74c640258d61a2ed3/components/mem_service/mem_service_provider.h#L153">中立 Provider API</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/mem_service/blob/8cfcc2ad5b0365ee7e5874d74c640258d61a2ed3/components/mem_service/mem_service_daemon.c#L12863">V2 事务分发</a></div>
+<h3>原生能力怎么接入</h3>
+<div class="table-shell narrow"><table><thead><tr><th>能力</th><th>复用实现</th><th>新契约的重点</th></tr></thead><tbody>
+<tr><td>本地资源</td><td>ACL HBM、DDR / POSIX SHM、SSD 文件 extent</td><td>原始分配的进程归属、代次、导出与释放证明。区分文件映射和实际物理直连能力。</td></tr>
+<tr><td>远程映射</td><td>OBMM / GSVA；A5 Fabric V2 示例</td><td>映射权、设备地址域、范围可见性和撤销。多个访问视图共享同一份 backing。</td></tr>
+<tr><td>显式传输</td><td>RoCE、TCP；A5 Host URMA、HIXL、HCOMM AIV 示例</td><td>精确源与目标范围、原生 completion、checksum 和 drain。provider 按能力显式注册，失败后仅允许在确认安全时重新规划。</td></tr>
+</tbody></table></div>
+<p>建议在中立 API 增加可协商的外部资源登记及设备访问扩展，保留 <code>PEER_MAPPING</code> 与 <code>PEER_TRANSFER</code> 两种独立能力。芯片专属代码进入 provider 或平台适配模块。控制面只识别能力、身份与回执，Serving 无需选择具体传输。</p>
+<div class="src"><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/examples/a5_data_process_ldst/cases.py#L57">A5 七项操作</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/examples/a5_data_process_ldst/device_actor.py#L146">混合介质实际路径</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/examples/a5_data_process_ldst/verify_case.py#L16">原始 owner 验收</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/mem_service/blob/8cfcc2ad5b0365ee7e5874d74c640258d61a2ed3/docs/design.md#L111">provider 边界</a></div>
+</section>
+<section id="roadmap">
+<div class="section-head"><span class="kicker">交付路线</span><h2>先统一对象和租约，再接入硬件</h2></div>
+<p class="intro">P0 已完成候选源码重建、双 Guest 基础验证和独立锁重放。后续各阶段在 n4-910c 上用 UB 模拟器验证。P4 和 P5 将按模拟器能覆盖的行为记录结果，物理设备和生产部署另行核验。完成 P5 前不安排 DGX 验证。</p>
+<ol class="timeline">
+<li><div class="phase">P0</div><div><h4>冻结兼容组合　<span class="tag amber">候选版已验证 · 待正式发布</span></h4>
+<p>跟踪两份顶层补丁的来源，分离散页修复与读写扩展。先修复 3 个测试夹具，再更新源码锁、内核和 ELF 证据。校验 A3 主线和 A5 分支各自的 SDK 入口。</p>
+<p><b>验收</b>　干净检出可重建，两个官方锁校验均通过。基线和候选 22 项契约、散页专项、完整构建和双 Guest 映射、重复导入、正常退出均有独立结果。</p></div></li>
+<li><div class="phase">P1</div><div><h4>统一对象身份与发布</h4>
+<p>先让两个无 NPU 的 DDR 客户端走同一权威目录。A 写入并发布 64 KiB，B 解析、读取、验 checksum 并释放，A 退役。重启 UFlow 策略进程后重新查询已发布版本。</p>
+<p><b>验收</b>　同幂等键并发创建只产生一份物理分配。旧引用被拒绝，正常退出后 allocation、holder、mapping 与预算对账归零。</p></div></li>
+<li><div class="phase">P2</div><div><h4>统一共享池预算与范围租约</h4>
+<p>引入两种 allocation 模式，迁移范围判冲、版本、失效和 Unknown 责任。复用 UFlow 区间用例与 mem_service mapping-owner 测试。</p>
+<p><b>验收</b>　多读和不相交写可准入，冲突写、越权、跨版本读、旧回执及绕过范围授权的整对象操作被拒绝。未知结果继续占用相应预算。</p></div></li>
+<li><div class="phase">P3</div><div><h4>统一传输意图、原生回执与恢复</h4>
+<p>为每次跨资源操作建立幂等记录。加入断链、重复回执、乱序完成、提交前后崩溃及旧 endpoint 恢复测试。更新 wire、SDK 与自动生成的兼容清单。</p>
+<p><b>验收</b>　provider 回报完成后仍按可见性门槛发布，故障接管不能重复发写，未确认撤销的资源禁止回收。每个 provider 通过同一套边界与完整性测试。</p></div></li>
+<li><div class="phase">P4</div><div><h4>接入 A5 双机原生数据面</h4>
+<p>依次验证 Host DDR 读写、本地 HBM import、跨节点 HBM pull / push、HBM 到远端 DDR 写入和读回。逐次核对原 owner、全区间、guard、版本与设备资源释放。</p>
+<p><b>验收</b>　七项操作均有原生完成和 owner 回读。记录真实工作窗口、额外复制量、路径与耗时。独立验收器能拒绝缺项和只完成前半段的运行。</p></div></li>
+<li><div class="phase">P5</div><div><h4>切换 Serving 并退役旧控制面</h4>
+<p>对 ub_sim 多节点 W5、DGX 的共享 KV 与副本恢复、A3 共享池和 A5 PyPTO Serving 分别验证。按同模型、同请求、同 checkpoint 边界比较输出、TTFT、TPOT、吞吐和长测资源。</p>
+<p><b>验收</b>　故障和正常流程均可对账，已授权热路径没有新增逐次控制面 RPC。所有写入口均指向唯一目录后再退役兼容服务。</p></div></li>
+</ol>
+<div class="callout"><h4>迁移和回滚的共同条件</h4><p>先用影子读取比对新旧目录，禁止双写。按命名空间暂停新授权，排空或隔离旧义务，核对实际 backing 与代次，再切换唯一写入口。回滚时先冻结新写者，核实最新已提交版本和在途资源，再决定接管或维持隔离。历史回执不能直接恢复新访问权。</p></div>
+<h3>CLI 与回归入口</h3>
+<div class="two">
+<div class="box"><h4>已有验证入口</h4><p>现有命令可作为后续远程回归的起点。QEMU 构建统一使用项目 wrapper。</p>
+<pre>make -C apps/mem_service mapping-owner-smoke
+make -C apps/mem_service reference-protocol-smoke
+make -C apps/mem_service provider-read-smoke
+make -C apps/mem_service provider-batch-smoke</pre>
+<p class="note">在 mem_service 根目录执行。UFlow 主机契约入口为 <code>tools/check_framework_host.py</code>，ub_sim 的 QEMU 构建入口为 <code>guest-linux/aarch64/scripts/build_qemu_binary.sh</code>。</p></div>
+<div class="box"><h4>拟议的统一验收命令</h4><p>每个入口输出对应版本、检查项、未决资源和退出码，便于持续回归。下列命令属于实施计划。</p>
+<pre>uflow verify object-lifecycle
+uflow verify range-concurrency
+uflow verify transfer-recovery
+uflow verify provider-conformance
+uflow verify ub-sim
+uflow verify a5-ldst
+uflow verify serving</pre></div>
+</div>
+<details class="evidence"><summary>应用侧 API 的建议形态</summary><div>
+<pre>obj = uflow.create(name="kv-001", size=1 &lt;&lt; 30,
+                   medium="HBM", node="nodeA")
+# 写入并完成首次发布后，读者才可申请访问。
+with uflow.acquire(obj, node="nodeB", access="read") as view:
+    runtime.consume(view.descriptor)
+
+event = uflow.replicate(obj, node="nodeC", medium="DDR",
+                        policy="lowest_latency")
+event.wait_published()</pre>
+<p class="note">示意接口。执行进程持有真实映射，跨进程传递可验证的句柄。异步消费场景需保持 pin 直至原生操作确认完成。</p></div></details>
+</section>
+<section id="inventory">
+<div class="section-head"><span class="kicker">12.14 · 移植前快照</span><h2>原补丁的 85 个路径</h2></div>
+<p class="intro">点击路径可查看 Git 对象、SHA-256、模式和补丁行号。“试合并摘要”与 UFlow 历史目标文件比较。当前分支上的 2 处同文件改动均保留了主线修改。</p>
+<div class="filters">
+<label for="source" class="sr">选择补丁或类别</label><select id="source"><option value="all">全部补丁</option><option value="qemu">QEMU · 11</option><option value="ub_sim">ub_sim · 74</option><option value="scripts">脚本 · 32</option><option value="tests">测试 · 17</option><option value="patches">内嵌补丁 · 11</option><option value="docs">文档 · 9</option><option value="profiles">配置 · 5</option></select>
+<label for="state" class="sr">选择当前状态</label><select id="state"><option value="all">全部状态</option><option value="add">缺新增文件 · 80</option><option value="modify">缺修改 · 3</option><option value="diverged">同文件改动 · 2</option></select>
+<label for="query" class="sr">搜索路径、功能或哈希</label><input id="query" type="search" placeholder="搜索路径、功能或哈希" autocomplete="off">
+<button class="print" type="button" id="reset">清除筛选</button><output id="found" aria-live="polite">85 / 85</output>
+</div>
+<div class="table-shell files" id="files"><table><thead><tr><th style="width:39%">路径与证据</th><th style="width:13%">当前状态</th><th style="width:12%">行数</th><th style="width:13%">试合并摘要</th><th>用途及处置</th></tr></thead><tbody id="matrix">
+<tr data-set="qemu" data-state="modify"><td><details><summary>hw/ub/gsva_coherence.c</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L1">查看原补丁 L1</a>　<a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/qemu/blob/170fe66e05d0e97ff8ca06966dd3a05c93413712/hw/ub/gsva_coherence.c">当前文件</a></p>
+<p>基线 blob<span class="mono">b2f48103bd92c0efe49beaa74107747137573dea</span></p><p>当前 blob<span class="mono">b2f48103bd92c0efe49beaa74107747137573dea</span></p><p>原补丁目标 blob<span class="mono">c43edaaf03555b970867a3d2fde167fee169c482</span></p><p>试合并 blob<span class="mono">c43edaaf03555b970867a3d2fde167fee169c482</span></p><p>目标 SHA-256<span class="mono">7a67948d8d56e60f88652f234b33c5c30e32bd044e17c988850ca44d4877ec8a</span></p>
+<p>模式 <code>100644</code> · 6 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-12,6 +12,9 · -1304,6 +1307,8 · -1351,6 +1356,8 · -1414,6 +1421,8 · -1438,6 +1447,8 · -1529,6 +1540,8</span></p>
+</div></details></td><td><span class="tag slate">缺修改</span></td><td class="mono">+13 / −0</td><td>一致</td><td>五类一致性事件触发受管失效，并限制日志量。</td></tr>
+<tr data-set="qemu" data-state="diverged"><td><details><summary>hw/ub/hisi/ubc_msgq.c</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L60">查看原补丁 L60</a>　<a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/qemu/blob/170fe66e05d0e97ff8ca06966dd3a05c93413712/hw/ub/hisi/ubc_msgq.c">当前文件</a></p>
+<p>基线 blob<span class="mono">70850f093fd060691bdfec67462844c5c5ddf231</span></p><p>当前 blob<span class="mono">4ec93738d8226d19ceea383c0eec64da199d21dd</span></p><p>原补丁目标 blob<span class="mono">23e531177cf5433d0052f20f933766c0d1babcc8</span></p><p>试合并 blob<span class="mono">134c14792247bbf1e5c1ef05e66718418f91378b</span></p><p>目标 SHA-256<span class="mono">5fe751c935473fb851d3df5cc99c8fcb0242ccd7290cc197083d35ca00bea892</span></p><p>试合并 SHA-256<span class="mono">dad9d7102add947de3268512b08650f5cc34905347cabecdacd2d939e2bd1d6d</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-17,6 +17,8</span></p>
+</div></details></td><td><span class="tag amber">同文件改动</span></td><td class="mono">+2 / −0</td><td><strong class="risk">需换摘要</strong></td><td>限制日志量。保留现有 URMA segment TID 分发。</td></tr>
+<tr data-set="qemu" data-state="diverged"><td><details><summary>hw/ub/ub_ubc.c</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L73">查看原补丁 L73</a>　<a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/qemu/blob/170fe66e05d0e97ff8ca06966dd3a05c93413712/hw/ub/ub_ubc.c">当前文件</a></p>
+<p>基线 blob<span class="mono">f0b9397516fd02691d49ec7469d2dca36b42fc7d</span></p><p>当前 blob<span class="mono">2a08509d38695388bebf7d214cac7befc1e1c5b6</span></p><p>原补丁目标 blob<span class="mono">8e4b067d3478141224b7f6cf093b63e592176b01</span></p><p>试合并 blob<span class="mono">2a42db497891de29fe7abe7ffa66b42d571aac10</span></p><p>目标 SHA-256<span class="mono">cf06d5b48b5f59f33ea3fb36f965f000f89ec2c95b7bf2e0ef4eabd464359bec</span></p><p>试合并 SHA-256<span class="mono">c6c6c9f08ce7e042f5697eec1ba8a9a4e0193cc79b8f4a34e4e81b3beacb282d</span></p>
+<p>模式 <code>100644</code> · 19 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-53,6 +53,35 · -1483,6 +1512,14 · -1501,6 +1538,7 · -1540,6 +1578,9 · -1548,6 +1589,7 · -8132,6 +8174,19 · -11924,6 +11979,10 · -11962,6 +12021,14 · -11992,6 +12059,7 · -14446,6 +14514,9 · -14804,7 +14875,9 · -14815,7 +14888,7 · -14875,6 +14948,29 · -15145,6 +15241,10 · -15499,7 +15599,10 · -15798,6 +15901,11 · -15855,6 +15963,10 · -15874,6 +15986,10 · -15891,6 +16007,10</span></p>
+</div></details></td><td><span class="tag amber">同文件改动</span></td><td class="mono">+123 / −3</td><td><strong class="risk">需换摘要</strong></td><td>翻译、CPU 回调、控制属性、严格回执和回收保护。保留主线 TID 改动。</td></tr>
+<tr data-set="qemu" data-state="modify"><td><details><summary>hw/ub/ub_ummu.c</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L336">查看原补丁 L336</a>　<a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/qemu/blob/170fe66e05d0e97ff8ca06966dd3a05c93413712/hw/ub/ub_ummu.c">当前文件</a></p>
+<p>基线 blob<span class="mono">b5ec3a73076228ec901ac12ebf21470c2bcdaba3</span></p><p>当前 blob<span class="mono">b5ec3a73076228ec901ac12ebf21470c2bcdaba3</span></p><p>原补丁目标 blob<span class="mono">70d1bc6af4ddfac1bc4e1ce2a349c84756d2d8c5</span></p><p>试合并 blob<span class="mono">70d1bc6af4ddfac1bc4e1ce2a349c84756d2d8c5</span></p><p>目标 SHA-256<span class="mono">1733a722372b5ba352fefa2b0afdfb0c7468fa8f81f0b48e9d66f86e07462d3f</span></p>
+<p>模式 <code>100644</code> · 5 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-2324,20 +2324,14 · -2390,7 +2384,8 · -2416,7 +2411,7 · -2425,6 +2420,15 · -2551,6 +2555,57</span></p>
+</div></details></td><td><span class="tag slate">缺修改</span></td><td class="mono">+65 / −10</td><td>一致</td><td>显式 TID 解码和 S1 逐页翻译。</td></tr>
+<tr data-set="qemu" data-state="add"><td><details><summary>hw/ub/uflow_managed_cache.inc</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L456">查看原补丁 L456</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">1a1767ca8669591ec282bb9310bd525bda4593d6</span></p><p>试合并 blob<span class="mono">1a1767ca8669591ec282bb9310bd525bda4593d6</span></p><p>目标 SHA-256<span class="mono">0b81660aab975c48e378b1c51c2ac3533433f091398f48c38eeaff0f3cc40e9b</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-0,0 +1,441</span></p>
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+441 / −0</td><td>一致</td><td>受管读授权、原生填充、失效、关闭与 QOM 控制。</td></tr>
+<tr data-set="qemu" data-state="add"><td><details><summary>hw/ub/uflow_managed_write.inc</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L903">查看原补丁 L903</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">11e1c27b9e99cb10fb4fd6dac396f77f5639c196</span></p><p>试合并 blob<span class="mono">11e1c27b9e99cb10fb4fd6dac396f77f5639c196</span></p><p>目标 SHA-256<span class="mono">72a3fd8d4214a9c08620fc1d59d7b3000e7a71f69bd6e85fee10c9d7de94b6e2</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-0,0 +1,304</span></p>
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+304 / −0</td><td>一致</td><td>受管写回调、flush、fence、结果不确定时阻止关闭。</td></tr>
+<tr data-set="qemu" data-state="modify"><td><details><summary>include/hw/ub/ub_ummu.h</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L1213">查看原补丁 L1213</a>　<a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/qemu/blob/170fe66e05d0e97ff8ca06966dd3a05c93413712/include/hw/ub/ub_ummu.h">当前文件</a></p>
+<p>基线 blob<span class="mono">96c5effc7ce38ca13599bb0f9aa9d076d21c6f0b</span></p><p>当前 blob<span class="mono">96c5effc7ce38ca13599bb0f9aa9d076d21c6f0b</span></p><p>原补丁目标 blob<span class="mono">26d9771309c7a49a8362286fb131e51c4b5139eb</span></p><p>试合并 blob<span class="mono">26d9771309c7a49a8362286fb131e51c4b5139eb</span></p><p>目标 SHA-256<span class="mono">36e0a936a23beb5ed5e99068534ae0c5e20f95f69f201c386581194700dbd91d</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-168,6 +168,9</span></p>
+</div></details></td><td><span class="tag slate">缺修改</span></td><td class="mono">+3 / −0</td><td>一致</td><td>逐页翻译入口声明。</td></tr>
+<tr data-set="qemu" data-state="add"><td><details><summary>include/hw/ub/uflow_bounded_log.h</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L1227">查看原补丁 L1227</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">50397b78d5be841ddb5e7c45321bdcb4c0e11102</span></p><p>试合并 blob<span class="mono">50397b78d5be841ddb5e7c45321bdcb4c0e11102</span></p><p>目标 SHA-256<span class="mono">6ae3bdf0c9d86ebeccdd3f28f81fbc1b9d000f7025afddbf7df15083dcda843a</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-0,0 +1,50</span></p>
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+50 / −0</td><td>一致</td><td>有界日志与抑制计数。</td></tr>
+<tr data-set="qemu" data-state="add"><td><details><summary>include/hw/ub/uflow_managed_cache_control.h</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L1283">查看原补丁 L1283</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">a7000a11a4406ea45e6cd11b9c8d1ffb7792fe70</span></p><p>试合并 blob<span class="mono">a7000a11a4406ea45e6cd11b9c8d1ffb7792fe70</span></p><p>目标 SHA-256<span class="mono">dda68a46cc6017487d774a179ddab71933bc6d6a66365edf8e56f75422d07922</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-0,0 +1,9</span></p>
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+9 / −0</td><td>一致</td><td>公开失效与关闭判断接口。</td></tr>
+<tr data-set="qemu" data-state="add"><td><details><summary>include/hw/ub/uflow_managed_cache_core.h</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L1298">查看原补丁 L1298</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">591f9f38ca442978cf648935c86458ea9cc08af8</span></p><p>试合并 blob<span class="mono">591f9f38ca442978cf648935c86458ea9cc08af8</span></p><p>目标 SHA-256<span class="mono">5790a04c701054fefa93377885c9043d6a4ebbb63f0758a51a8dcbc922cc29b5</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-0,0 +1,226</span></p>
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+226 / −0</td><td>一致</td><td>读缓存身份、范围、缓存页和状态管理。</td></tr>
+<tr data-set="qemu" data-state="add"><td><details><summary>include/hw/ub/uflow_managed_write_core.h</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch#L1530">查看原补丁 L1530</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">54a4633f6c96066f059d228f61a9633346acea35</span></p><p>试合并 blob<span class="mono">54a4633f6c96066f059d228f61a9633346acea35</span></p><p>目标 SHA-256<span class="mono">d009de5edbb6da7de9613f1961ac858fb0ea290e6d73dc9289c7d07836d0b09e</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+<p>补丁行段<span class="mono">-0,0 +1,181</span></p>
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+181 / −0</td><td>一致</td><td>写暂存页、脏位和写入状态管理。</td></tr>
+<tr data-set="docs" data-state="add"><td><details><summary>docs/uflow-environment.md</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L1">查看原补丁 L1</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">5d1afe0e4d2cec3759e8d91fe915da8e0e2e6416</span></p><p>试合并 blob<span class="mono">5d1afe0e4d2cec3759e8d91fe915da8e0e2e6416</span></p><p>目标 SHA-256<span class="mono">281f7ac657fae60994278a806df16dca8c5ffc86c86f1ab2b1c16f434d8d1e8e</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+91 / −0</td><td>一致</td><td>提取通用约定，历史运行状态按原版本留档。</td></tr>
+<tr data-set="docs" data-state="add"><td><details><summary>docs/uflow-kernel-profile.md</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L98">查看原补丁 L98</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">f2091c05d675263f909aa26e47c41d1ae34ea9c3</span></p><p>试合并 blob<span class="mono">f2091c05d675263f909aa26e47c41d1ae34ea9c3</span></p><p>目标 SHA-256<span class="mono">b1db6b536eaa50729d53156eef98ec8c6095446925fcea47962f8aa2b45a65f6</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+72 / −0</td><td>一致</td><td>提取通用约定，历史运行状态按原版本留档。</td></tr>
+<tr data-set="docs" data-state="add"><td><details><summary>guest-linux/aarch64/docs/uflow-c064-platform.md</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L176">查看原补丁 L176</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">83bf97df165b4dff32e33a85a54224c1b1f4f7d7</span></p><p>试合并 blob<span class="mono">83bf97df165b4dff32e33a85a54224c1b1f4f7d7</span></p><p>目标 SHA-256<span class="mono">0f954a87b6f38e3bb97a33f59f23a784dac201a2b90866553ad7201f76cfc86d</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+87 / −0</td><td>一致</td><td>提取通用约定，历史运行状态按原版本留档。</td></tr>
+<tr data-set="docs" data-state="add"><td><details><summary>guest-linux/aarch64/docs/uflow-managed-cache-v1.md</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L269">查看原补丁 L269</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">3ee4f4dc12f6bc498aed34db8ccbd5c384a723ae</span></p><p>试合并 blob<span class="mono">3ee4f4dc12f6bc498aed34db8ccbd5c384a723ae</span></p><p>目标 SHA-256<span class="mono">bc9e5fdbc2a909f6a7ed57d44ba32d83d4dae4d6caf3e83e60b872d5b2f6dc87</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+118 / −0</td><td>一致</td><td>提取通用约定，历史运行状态按原版本留档。</td></tr>
+<tr data-set="docs" data-state="add"><td><details><summary>guest-linux/aarch64/docs/uflow-managed-write-v1.md</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L393">查看原补丁 L393</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">1bc6ff91126b3455f8830f2c51edc968dcb8c1e9</span></p><p>试合并 blob<span class="mono">1bc6ff91126b3455f8830f2c51edc968dcb8c1e9</span></p><p>目标 SHA-256<span class="mono">17977a97521a62bb8c82676dab7e751001dd56e477cab78c0eda521d47922ec7</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+104 / −0</td><td>一致</td><td>提取通用约定，历史运行状态按原版本留档。</td></tr>
+<tr data-set="docs" data-state="add"><td><details><summary>guest-linux/aarch64/docs/uflow-profile-metadata-v2.md</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L503">查看原补丁 L503</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">dfd2aab5a454fbfdd1e8ed27dcd5c896eb78c4a0</span></p><p>试合并 blob<span class="mono">dfd2aab5a454fbfdd1e8ed27dcd5c896eb78c4a0</span></p><p>目标 SHA-256<span class="mono">a920479bcbfe730a7fc7f9e415f3634e8c78a275104f1f1db9fe071a025bc2da</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+146 / −0</td><td>一致</td><td>提取通用约定，历史运行状态按原版本留档。</td></tr>
+<tr data-set="docs" data-state="add"><td><details><summary>guest-linux/aarch64/docs/uflow-qemu-domain.md</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L655">查看原补丁 L655</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">2641af3fef3a5ded766af55e78b66e8aec70fb95</span></p><p>试合并 blob<span class="mono">2641af3fef3a5ded766af55e78b66e8aec70fb95</span></p><p>目标 SHA-256<span class="mono">8e1f25d98b7f3be1fe4d355967334b17069807b2757c6c21b68069540b878690</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+231 / −0</td><td>一致</td><td>提取通用约定，历史运行状态按原版本留档。</td></tr>
+<tr data-set="docs" data-state="add"><td><details><summary>guest-linux/aarch64/docs/uflow-qemu-private-release.md</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L892">查看原补丁 L892</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">08df7c9da73375a53aced32bb194e29b643922e3</span></p><p>试合并 blob<span class="mono">08df7c9da73375a53aced32bb194e29b643922e3</span></p><p>目标 SHA-256<span class="mono">d9f2b3b51dff642545ea867a3b39be54b31b76a39226fbc3aadc9506171ccba2</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+105 / −0</td><td>一致</td><td>提取通用约定，历史运行状态按原版本留档。</td></tr>
+<tr data-set="docs" data-state="add"><td><details><summary>guest-linux/aarch64/docs/uflow-recovery-v3.md</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L1003">查看原补丁 L1003</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">166537c6c98025ef67228fc531f17436a7dd93c4</span></p><p>试合并 blob<span class="mono">166537c6c98025ef67228fc531f17436a7dd93c4</span></p><p>目标 SHA-256<span class="mono">d957816f034c2e61234ff147aa803af697b4e4de9691bd28e36d759bff5e5e2f</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+133 / −0</td><td>一致</td><td>提取通用约定，历史运行状态按原版本留档。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/gsva-scatter-home-v1/qemu.patch</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L1142">查看原补丁 L1142</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">24a86f3fed34f6576378613d3ae941a58da91910</span></p><p>试合并 blob<span class="mono">24a86f3fed34f6576378613d3ae941a58da91910</span></p><p>目标 SHA-256<span class="mono">4d7bdab4b56eff18358a1580952e95ba5988e75fac37a3c458f033f0a3e3cf47</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+185 / −0</td><td>一致</td><td>优先独立移植散页翻译，复核新基线及三个源文件。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/managed-lease-cache-v1/files/hw/ub/uflow_managed_cache.inc</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L1333">查看原补丁 L1333</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">55bfc0cefb42bd856744b766fa0152538b07487d</span></p><p>试合并 blob<span class="mono">55bfc0cefb42bd856744b766fa0152538b07487d</span></p><p>目标 SHA-256<span class="mono">9a6069bcf0eba98925b44d00988bf6df58e2c2b24f1baa4a0b6c0ccdd48dcc76</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+436 / −0</td><td>一致</td><td>历史读补丁及来源，已含散页修复。重建时核对差异块。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/managed-lease-cache-v1/files/include/hw/ub/uflow_bounded_log.h</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L1775">查看原补丁 L1775</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">50397b78d5be841ddb5e7c45321bdcb4c0e11102</span></p><p>试合并 blob<span class="mono">50397b78d5be841ddb5e7c45321bdcb4c0e11102</span></p><p>目标 SHA-256<span class="mono">6ae3bdf0c9d86ebeccdd3f28f81fbc1b9d000f7025afddbf7df15083dcda843a</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+50 / −0</td><td>一致</td><td>历史读补丁及来源，已含散页修复。重建时核对差异块。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/managed-lease-cache-v1/files/include/hw/ub/uflow_managed_cache_control.h</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L1831">查看原补丁 L1831</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">a7000a11a4406ea45e6cd11b9c8d1ffb7792fe70</span></p><p>试合并 blob<span class="mono">a7000a11a4406ea45e6cd11b9c8d1ffb7792fe70</span></p><p>目标 SHA-256<span class="mono">dda68a46cc6017487d774a179ddab71933bc6d6a66365edf8e56f75422d07922</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+9 / −0</td><td>一致</td><td>历史读补丁及来源，已含散页修复。重建时核对差异块。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/managed-lease-cache-v1/files/include/hw/ub/uflow_managed_cache_core.h</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L1846">查看原补丁 L1846</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">591f9f38ca442978cf648935c86458ea9cc08af8</span></p><p>试合并 blob<span class="mono">591f9f38ca442978cf648935c86458ea9cc08af8</span></p><p>目标 SHA-256<span class="mono">5790a04c701054fefa93377885c9043d6a4ebbb63f0758a51a8dcbc922cc29b5</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+226 / −0</td><td>一致</td><td>历史读补丁及来源，已含散页修复。重建时核对差异块。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/managed-lease-cache-v1/qemu.patch</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L2078">查看原补丁 L2078</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">8efadb9c9650f7020174aebf6e0760566f7164d1</span></p><p>试合并 blob<span class="mono">8efadb9c9650f7020174aebf6e0760566f7164d1</span></p><p>目标 SHA-256<span class="mono">98d1bcb84980597bec8977a461cc2909e5a095287704556c77ff6900662052de</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+963 / −0</td><td>一致</td><td>历史读补丁及来源，已含散页修复。重建时核对差异块。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/managed-lease-cache-v1/source-closure.json</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L3047">查看原补丁 L3047</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">fe5e7836342eee893a87e41eacf96257ac2f52e5</span></p><p>试合并 blob<span class="mono">fe5e7836342eee893a87e41eacf96257ac2f52e5</span></p><p>目标 SHA-256<span class="mono">76304c2f1a272d5ca6226de7a7d54442e9f5e31c2fc2af5e9946e65c58ae33ea</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+52 / −0</td><td>一致</td><td>历史读补丁及来源，已含散页修复。重建时核对差异块。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/managed-write-v1/files/hw/ub/uflow_managed_write.inc</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L3105">查看原补丁 L3105</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">11e1c27b9e99cb10fb4fd6dac396f77f5639c196</span></p><p>试合并 blob<span class="mono">11e1c27b9e99cb10fb4fd6dac396f77f5639c196</span></p><p>目标 SHA-256<span class="mono">72a3fd8d4214a9c08620fc1d59d7b3000e7a71f69bd6e85fee10c9d7de94b6e2</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+304 / −0</td><td>一致</td><td>历史写扩展及来源。以完整补丁为准核对插入位置。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/managed-write-v1/files/include/hw/ub/uflow_managed_write_core.h</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L3415">查看原补丁 L3415</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">54a4633f6c96066f059d228f61a9633346acea35</span></p><p>试合并 blob<span class="mono">54a4633f6c96066f059d228f61a9633346acea35</span></p><p>目标 SHA-256<span class="mono">d009de5edbb6da7de9613f1961ac858fb0ea290e6d73dc9289c7d07836d0b09e</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+181 / −0</td><td>一致</td><td>历史写扩展及来源。以完整补丁为准核对插入位置。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/managed-write-v1/qemu-managed-write-v1.patch</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L3602">查看原补丁 L3602</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">00fc6c141580ce3b149aa87189337ed13632f7da</span></p><p>试合并 blob<span class="mono">00fc6c141580ce3b149aa87189337ed13632f7da</span></p><p>目标 SHA-256<span class="mono">e7c173df00b10bb95397463d410b9677c3827253bcbb3753585d83c2bf406ef5</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+71 / −0</td><td>一致</td><td>历史写扩展及来源。以完整补丁为准核对插入位置。</td></tr>
+<tr data-set="patches" data-state="add"><td><details><summary>guest-linux/aarch64/patches/managed-write-v1/source-pins.json</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L3679">查看原补丁 L3679</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">21f70c7c56fa8840da38c6e0420e7c31a2d80fdf</span></p><p>试合并 blob<span class="mono">21f70c7c56fa8840da38c6e0420e7c31a2d80fdf</span></p><p>目标 SHA-256<span class="mono">5b5f49f47b6ed3dadaacf029bbd009a93abe26b18c65d681f1f013e22887a6cc</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+61 / −0</td><td>一致</td><td>历史写扩展及来源。以完整补丁为准核对插入位置。</td></tr>
+<tr data-set="profiles" data-state="add"><td><details><summary>guest-linux/aarch64/profiles/mem-service-gsva-scatter-home-v1.json</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L3746">查看原补丁 L3746</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">cc176269920b01985cc8b36748721a2fe94b553c</span></p><p>试合并 blob<span class="mono">cc176269920b01985cc8b36748721a2fe94b553c</span></p><p>目标 SHA-256<span class="mono">dbcfd25d3213156f8345c3a8879ca7e52cc9d8e1526580a40fe94c0b0de437bc</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+30 / −0</td><td>一致</td><td>历史配置。新环境需要独立的来源和产物校验。</td></tr>
+<tr data-set="profiles" data-state="add"><td><details><summary>guest-linux/aarch64/profiles/mem-service-gsva-separated-v1.json</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L3782">查看原补丁 L3782</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">d871836e408086c541d594c04a963c5c386d835c</span></p><p>试合并 blob<span class="mono">d871836e408086c541d594c04a963c5c386d835c</span></p><p>目标 SHA-256<span class="mono">44e812ef6c3d5ac0092a6671fd4470fb19e4d082424ccaf4df49617b6bd6b6c2</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+19 / −0</td><td>一致</td><td>历史配置。新环境需要独立的来源和产物校验。</td></tr>
+<tr data-set="profiles" data-state="add"><td><details><summary>guest-linux/aarch64/profiles/mem-service-private-qemu-domain-v1.json</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L3807">查看原补丁 L3807</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">bb2c5a0fe3c3c6525e9cd856f9c477462fee6eec</span></p><p>试合并 blob<span class="mono">bb2c5a0fe3c3c6525e9cd856f9c477462fee6eec</span></p><p>目标 SHA-256<span class="mono">02975e42457aea8f881fbbe72d0ae8b70d62c879273a0084de8ac610e913fc02</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+80 / −0</td><td>一致</td><td>历史配置。新环境需要独立的来源和产物校验。</td></tr>
+<tr data-set="profiles" data-state="add"><td><details><summary>guest-linux/aarch64/profiles/mem-service-profile-metadata-v2.json</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L3893">查看原补丁 L3893</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">0965ca28184a617b19d05be76d361608aafc6c56</span></p><p>试合并 blob<span class="mono">0965ca28184a617b19d05be76d361608aafc6c56</span></p><p>目标 SHA-256<span class="mono">3ac1bfdabe6f3524e6e24646a7373129077a326f6ca4d8ba2b1bbe542073116b</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+39 / −0</td><td>一致</td><td>历史配置。新环境需要独立的来源和产物校验。</td></tr>
+<tr data-set="profiles" data-state="add"><td><details><summary>guest-linux/aarch64/profiles/mem-service-terminal-c064-v2.json</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L3938">查看原补丁 L3938</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">b739b0d027229f1a6b2e9eac5432e9f17ef95055</span></p><p>试合并 blob<span class="mono">b739b0d027229f1a6b2e9eac5432e9f17ef95055</span></p><p>目标 SHA-256<span class="mono">12c6ce496db6a6e184698c2a1b755c5c06c163ce5ad15ab48a32107d5044ad73</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+350 / −0</td><td>一致</td><td>历史配置。新环境需要独立的来源和产物校验。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/test_uflow_profile_metadata_v2.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L4294">查看原补丁 L4294</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">9f131b83ab69ccd0b2c070d6d52e457209fa8717</span></p><p>试合并 blob<span class="mono">9f131b83ab69ccd0b2c070d6d52e457209fa8717</span></p><p>目标 SHA-256<span class="mono">7f7768e27efa4be391d7724b9d4ca9d2bb36a7b38eeda29f102ed1d4e59c96f5</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+260 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_build_supervisor.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L4560">查看原补丁 L4560</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">3f00211794d4a5eb116b714797406b957f0fa40d</span></p><p>试合并 blob<span class="mono">3f00211794d4a5eb116b714797406b957f0fa40d</span></p><p>目标 SHA-256<span class="mono">5edb7327507e12294a73ade244f55c0073178b91095f16efcfb1898bb111942b</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+131 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_c064_platform.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L4697">查看原补丁 L4697</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">d4a320da0c86c509f0baf363c2fbdc9bb36cdf8b</span></p><p>试合并 blob<span class="mono">d4a320da0c86c509f0baf363c2fbdc9bb36cdf8b</span></p><p>目标 SHA-256<span class="mono">f7e4f5ed8fb6e065780b32f20d7f748191d7eb16d9e432df278867b4014f8ef1</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+151 / −0</td><td>一致</td><td>隔离历史任务身份与恢复证据，复用通用校验。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_env_guest_entry.sh</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L4854">查看原补丁 L4854</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">4e1642af4062d0cb01eeae401118e1dcdc9d3bd3</span></p><p>试合并 blob<span class="mono">4e1642af4062d0cb01eeae401118e1dcdc9d3bd3</span></p><p>目标 SHA-256<span class="mono">0d8579b1acd6c41859cfbffa9f702d22fabdf840e3481101e6a901b49e99d6f8</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+14 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_env_guest_smoke.sh</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L4874">查看原补丁 L4874</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">185475db6c21e69f240ac38c19e0e40797e0a889</span></p><p>试合并 blob<span class="mono">185475db6c21e69f240ac38c19e0e40797e0a889</span></p><p>目标 SHA-256<span class="mono">fb517018ef1af4c1b11a426a5daa1a2743e4a1352857d26d042b272591fc8547</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+61 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_env_kernel_probe.c</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L4941">查看原补丁 L4941</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">52453f78f1bca4e5931a590811f10d4b3af5a292</span></p><p>试合并 blob<span class="mono">52453f78f1bca4e5931a590811f10d4b3af5a292</span></p><p>目标 SHA-256<span class="mono">b65d77e410a962527c0fa597e61a1652c4ee3674493e7ec36a4d589da48dd3f2</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+71 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_env_runner.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L5018">查看原补丁 L5018</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">5350bf01dbee0ce4283fddcc46ada4176d1b07af</span></p><p>试合并 blob<span class="mono">5350bf01dbee0ce4283fddcc46ada4176d1b07af</span></p><p>目标 SHA-256<span class="mono">c1b7115df2c0973e4ffcd689bef35af4aa457467223b15c6277a1e8479084727</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+292 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_env_sdk_probe.c</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L5316">查看原补丁 L5316</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">e585a809421b0e5bf3e12e39e9814b6d504a5d36</span></p><p>试合并 blob<span class="mono">e585a809421b0e5bf3e12e39e9814b6d504a5d36</span></p><p>目标 SHA-256<span class="mono">0e43067333797375ae15403e404efad949b59784c7f7b752b04efcaafd38536c</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+32 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_gsva_scatter_host.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L5354">查看原补丁 L5354</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">cb16493d3dcfee77c37f10ea8f912766eb2ee7b5</span></p><p>试合并 blob<span class="mono">cb16493d3dcfee77c37f10ea8f912766eb2ee7b5</span></p><p>目标 SHA-256<span class="mono">f059a467d5140d78391d17c5ad0ab0e274855a8e27fc089aace58f8895baa59d</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+62 / −0</td><td>一致</td><td>迁移散页专项夹具，绑定新的三文件摘要。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_guest_audit.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L5422">查看原补丁 L5422</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">5065a001334a1524ef60b3e4001bbfbb00976032</span></p><p>试合并 blob<span class="mono">5065a001334a1524ef60b3e4001bbfbb00976032</span></p><p>目标 SHA-256<span class="mono">647a2b7c24f086f4128879ac3ab98e3f0cf981c4211f1129a2fe0f1a4453c33e</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+187 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_guest_boot_args.sh</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L5615">查看原补丁 L5615</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">4485d85348eb4c5aa07aab9b83357704db3488d8</span></p><p>试合并 blob<span class="mono">4485d85348eb4c5aa07aab9b83357704db3488d8</span></p><p>目标 SHA-256<span class="mono">596c0830e244415f60cfc09613cc09c0fcb9993c9a21675547fdd7df34527df3</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+12 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_guest_group.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L5633">查看原补丁 L5633</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">3daf97b0c38a8cb0c286e6434583dbdbba5ad142</span></p><p>试合并 blob<span class="mono">3daf97b0c38a8cb0c286e6434583dbdbba5ad142</span></p><p>目标 SHA-256<span class="mono">05c2dcc01e6b24aed7e14bd6a77fcf8078f5c4f5e0fccd412833e58280ebdcd1</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+285 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_kernel_profile.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L5924">查看原补丁 L5924</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">460125e2867ed3c4a92d1e821d652e4150638077</span></p><p>试合并 blob<span class="mono">460125e2867ed3c4a92d1e821d652e4150638077</span></p><p>目标 SHA-256<span class="mono">a7ee8ce56544fd4391b6a35864e1a3a0a249005f271898b08940c5ee4a47c864</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+254 / −0</td><td>一致</td><td>核对固定源码与二进制，重新生成环境证据。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_managed_cache_codec_v1.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L6184">查看原补丁 L6184</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">2c014df32e7fabcf2946d611a907c9944d1d612a</span></p><p>试合并 blob<span class="mono">2c014df32e7fabcf2946d611a907c9944d1d612a</span></p><p>目标 SHA-256<span class="mono">84e32ea2325a36b870351a9a000690c0bf32cbf754330da94b316efeaf805284</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+108 / −0</td><td>一致</td><td>按版本保留编解码与拒绝条件，核对权威签发者。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_managed_cache_codec_v2.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L6298">查看原补丁 L6298</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">edf8e978b8b8a71599e1390540d3676bedbbda23</span></p><p>试合并 blob<span class="mono">edf8e978b8b8a71599e1390540d3676bedbbda23</span></p><p>目标 SHA-256<span class="mono">7cfbdc76f1ab8d696ae3349b6bf5510d5b8e6b4f047f50ae90e579b72c4e62db</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+150 / −0</td><td>一致</td><td>按版本保留编解码与拒绝条件，核对权威签发者。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_managed_guest_group_v1.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L6454">查看原补丁 L6454</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">a81310249639c2523df8639610c9f87272706449</span></p><p>试合并 blob<span class="mono">a81310249639c2523df8639610c9f87272706449</span></p><p>目标 SHA-256<span class="mono">8aebe66479b8eec36841fb8b3295ccd56362ab02bf7b6b4d6a63edbd83b86f3c</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+416 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_managed_guest_group_v2.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L6876">查看原补丁 L6876</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">4fb779c60373a1fe5053a228124bd9b5dac7f56c</span></p><p>试合并 blob<span class="mono">4fb779c60373a1fe5053a228124bd9b5dac7f56c</span></p><p>目标 SHA-256<span class="mono">9bd5df060abfa26b2527557e14b755c701b9b3323cb57d6c5466ffa6691765b2</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+431 / −0</td><td>一致</td><td>与现有 Guest 启动、SDK 探针和清理流程逐项接线。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_managed_qemu_profile_v1.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L7313">查看原补丁 L7313</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">27bf0862a670d5cb1d68e8de6d44a97caa36ba48</span></p><p>试合并 blob<span class="mono">27bf0862a670d5cb1d68e8de6d44a97caa36ba48</span></p><p>目标 SHA-256<span class="mono">a225f345d48046d228e33a98161c02a1b17a556453a13d2d2869ab33e2ea931b</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+179 / −0</td><td>一致</td><td>核对固定源码与二进制，重新生成环境证据。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_managed_qemu_profile_v2.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L7498">查看原补丁 L7498</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">4694fb24324bec55ef5d5b360f7278dced7fc445</span></p><p>试合并 blob<span class="mono">4694fb24324bec55ef5d5b360f7278dced7fc445</span></p><p>目标 SHA-256<span class="mono">77f382eb31ba8d0ae0013da1816877876d41dae6684696688e19e1c6cdec858f</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+142 / −0</td><td>一致</td><td>核对固定源码与二进制，重新生成环境证据。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_managed_write_codec_v1.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L7646">查看原补丁 L7646</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">a4f544d636ac93a27509447420f2c33e433b3bfb</span></p><p>试合并 blob<span class="mono">a4f544d636ac93a27509447420f2c33e433b3bfb</span></p><p>目标 SHA-256<span class="mono">e5627711dc76a5441a7c957733983bff10dfd7d38fe1cf787b3b535e0de05c08</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+165 / −0</td><td>一致</td><td>按版本保留编解码与拒绝条件，核对权威签发者。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_monitor_ownership_v3.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L7817">查看原补丁 L7817</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">766eb8d956b43d211175c2d163e1878c6de94ceb</span></p><p>试合并 blob<span class="mono">766eb8d956b43d211175c2d163e1878c6de94ceb</span></p><p>目标 SHA-256<span class="mono">826e4a4373c46a4c90ce9012d94bd1107114551f83c15d50c159f722a8f8065a</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+126 / −0</td><td>一致</td><td>隔离历史任务身份与恢复证据，复用通用校验。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_profile_metadata_v2.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L7949">查看原补丁 L7949</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">695c5c477302be97fb9c273892d1394a82b70978</span></p><p>试合并 blob<span class="mono">695c5c477302be97fb9c273892d1394a82b70978</span></p><p>目标 SHA-256<span class="mono">d512f1d5b9dbfe7e2c89d8dc4f11fe807fc480a222b1a0f69600b23afa021ecf</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+532 / −0</td><td>一致</td><td>隔离历史任务身份与恢复证据，复用通用校验。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_profile_metadata_v3.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L8487">查看原补丁 L8487</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">8e86a679726df4be072034f47bc9bbe6e05c8165</span></p><p>试合并 blob<span class="mono">8e86a679726df4be072034f47bc9bbe6e05c8165</span></p><p>目标 SHA-256<span class="mono">5dfba50c223008701ce985eda66ad382182b98619cbe7ed4d893d168ac24c86a</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+416 / −0</td><td>一致</td><td>隔离历史任务身份与恢复证据，复用通用校验。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_profile_metadata_v4.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L8909">查看原补丁 L8909</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">6730f5a767063486f359fec8398f924b843c6790</span></p><p>试合并 blob<span class="mono">6730f5a767063486f359fec8398f924b843c6790</span></p><p>目标 SHA-256<span class="mono">a31fe7fb69fac3258a199b328aaa9b2f02e099ec80fbca3841d66bd24eca0a79</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+423 / −0</td><td>一致</td><td>隔离历史任务身份与恢复证据，复用通用校验。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_qemu_domain.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L9338">查看原补丁 L9338</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">838387d813a18346860a0b5e548df6d66e96563a</span></p><p>试合并 blob<span class="mono">838387d813a18346860a0b5e548df6d66e96563a</span></p><p>目标 SHA-256<span class="mono">90c19a3ea880c43394a7128ac6c82a087cdf5d744fcfea8d0d7a062e917bce70</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+287 / −0</td><td>一致</td><td>核对固定源码与二进制，重新生成环境证据。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_qemu_evidence.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L9631">查看原补丁 L9631</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">31363b655d52d5b4eaf3942239056f905b0464e3</span></p><p>试合并 blob<span class="mono">31363b655d52d5b4eaf3942239056f905b0464e3</span></p><p>目标 SHA-256<span class="mono">0dc9cbe9909bca7d53dcc6aa58b72f72942e699999ecf420055528cbd98c0995</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+160 / −0</td><td>一致</td><td>核对固定源码与二进制，重新生成环境证据。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_qemu_fixed_launch.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L9797">查看原补丁 L9797</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">de90eaf414ece398998bc61fc9b62e4152739168</span></p><p>试合并 blob<span class="mono">de90eaf414ece398998bc61fc9b62e4152739168</span></p><p>目标 SHA-256<span class="mono">949cd0866da8f1ad7b555dc6cf0f0a77574b82ea0499f34a6951fa5c3bb2b12b</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+278 / −0</td><td>一致</td><td>隔离历史任务身份与恢复证据，复用通用校验。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_qemu_metadata.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L10081">查看原补丁 L10081</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">41b941dc27af27ba7c4a4493a32712ff1bca3058</span></p><p>试合并 blob<span class="mono">41b941dc27af27ba7c4a4493a32712ff1bca3058</span></p><p>目标 SHA-256<span class="mono">3edf6eb9e99cfe1a194d273bd11ae0e21f2ddcd3fff7fed2fd835ec9f5c227e5</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+402 / −0</td><td>一致</td><td>核对固定源码与二进制，重新生成环境证据。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_qemu_profile.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L10489">查看原补丁 L10489</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">360768d8ecc0ef837b88d0cd90c80afecbc28ca1</span></p><p>试合并 blob<span class="mono">360768d8ecc0ef837b88d0cd90c80afecbc28ca1</span></p><p>目标 SHA-256<span class="mono">e295a26c99216ac027dd64f54ed323b211bc529ee7fb6753dac4e422bc7fb43e</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+149 / −0</td><td>一致</td><td>核对固定源码与二进制，重新生成环境证据。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_recovery_context_v3.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L10644">查看原补丁 L10644</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">4a1ec778769c9bcdfe0e200ad02da342062e8cd5</span></p><p>试合并 blob<span class="mono">4a1ec778769c9bcdfe0e200ad02da342062e8cd5</span></p><p>目标 SHA-256<span class="mono">3925e8eea9491eece5c2a2bcb246a1a770ce11ac3006f84ee62853d00232b91d</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+411 / −0</td><td>一致</td><td>隔离历史任务身份与恢复证据，复用通用校验。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_recovery_context_v4.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L11061">查看原补丁 L11061</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">4b24c4d62a9aaab4112799f2e69bff17d505a1dd</span></p><p>试合并 blob<span class="mono">4b24c4d62a9aaab4112799f2e69bff17d505a1dd</span></p><p>目标 SHA-256<span class="mono">990b85066c47907338b06c42ae233100eea4cd6c33ec5731bad0b260b507b4f0</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+304 / −0</td><td>一致</td><td>隔离历史任务身份与恢复证据，复用通用校验。</td></tr>
+<tr data-set="scripts" data-state="add"><td><details><summary>guest-linux/aarch64/scripts/uflow_terminal_domain_v2.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L11371">查看原补丁 L11371</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">7c7c0831085c861e7979e0a3b7d66f93bf793312</span></p><p>试合并 blob<span class="mono">7c7c0831085c861e7979e0a3b7d66f93bf793312</span></p><p>目标 SHA-256<span class="mono">1ee191b73654592a637a5a227b47a51e6b05c6a01d2ec82bef1daf8c960c5088</span></p>
+<p>模式 <code>100755</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+363 / −0</td><td>一致</td><td>隔离历史任务身份与恢复证据，复用通用校验。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/fixtures/gsva_scatter_harness.c</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L11740">查看原补丁 L11740</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">b737a90d9c2c12f3bbd2be28c6d59962d8ea0991</span></p><p>试合并 blob<span class="mono">b737a90d9c2c12f3bbd2be28c6d59962d8ea0991</span></p><p>目标 SHA-256<span class="mono">f52cde730f7053cf7e25a90f006f1d273267df0301d7767ea57297b014f351d1</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+163 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_c064_platform.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L11909">查看原补丁 L11909</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">0286100697d838b88e9922459aea354772535a19</span></p><p>试合并 blob<span class="mono">0286100697d838b88e9922459aea354772535a19</span></p><p>目标 SHA-256<span class="mono">5922761c609f900e5d3c26926a81c14c6589812a40187954524bae141d660689</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+46 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_env_build_identity.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L11961">查看原补丁 L11961</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">03765bb86f79de3eca32b46e101ed849c48a67b2</span></p><p>试合并 blob<span class="mono">03765bb86f79de3eca32b46e101ed849c48a67b2</span></p><p>目标 SHA-256<span class="mono">98d0f3b8aa9c5329e32bc160cb7fb2671be5be0229ede75aa3ab762e0b15c908</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+37 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_env_guest_audit.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L12004">查看原补丁 L12004</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">415260797ba3e24ad2735286e4fad960f8288fa2</span></p><p>试合并 blob<span class="mono">415260797ba3e24ad2735286e4fad960f8288fa2</span></p><p>目标 SHA-256<span class="mono">de84965cd3722044665073d2ea5829ad59adc28f36c6422dcec35db42936e8c7</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+123 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_env_guest_control.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L12133">查看原补丁 L12133</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">7186f0391709c5edb636e2d665d9bba8edda8da5</span></p><p>试合并 blob<span class="mono">7186f0391709c5edb636e2d665d9bba8edda8da5</span></p><p>目标 SHA-256<span class="mono">4e36d49c0ea6b0e92c7f7e13a9a0b77a4dd993fa02c74ff02720d67f09abc49b</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+93 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_env_runner.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L12232">查看原补丁 L12232</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">8d7f2f63e8bc7b0f4fcbad4f29b73ebabcb0f3d6</span></p><p>试合并 blob<span class="mono">8d7f2f63e8bc7b0f4fcbad4f29b73ebabcb0f3d6</span></p><p>目标 SHA-256<span class="mono">a895007f93b706b6baa1a52472af2b525af76c493266484b34475103b1a2dfbd</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+239 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_kernel_profile.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L12477">查看原补丁 L12477</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">1cb4d2136108fc4519180cd1a84e791c994ec399</span></p><p>试合并 blob<span class="mono">1cb4d2136108fc4519180cd1a84e791c994ec399</span></p><p>目标 SHA-256<span class="mono">47d3c097c22aa64146415ecbf5fe6271b32ea5965a86ab229a384e68f2265fd2</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+213 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_managed_control_v1.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L12696">查看原补丁 L12696</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">28cd870c1013e87d3499701e5fbbb06ced1bb1ae</span></p><p>试合并 blob<span class="mono">28cd870c1013e87d3499701e5fbbb06ced1bb1ae</span></p><p>目标 SHA-256<span class="mono">2b7e938a246ce683b28b02d02b82ee1412cd6eeeea073fcbf0d23bffd93beb5f</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+270 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_managed_qemu_profile_v2.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L12972">查看原补丁 L12972</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">05461e1ab501f5f6c2d67ca7f4343f562e30ce6b</span></p><p>试合并 blob<span class="mono">05461e1ab501f5f6c2d67ca7f4343f562e30ce6b</span></p><p>目标 SHA-256<span class="mono">ce200e1c6048fa1eb9221e5cd9de16d7a301c8cbf519933185d3d8437885d90c</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+108 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_managed_write_control_v1.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L13086">查看原补丁 L13086</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">aa3e261e74c77cd5925e67a7ef364c9054e68ca6</span></p><p>试合并 blob<span class="mono">aa3e261e74c77cd5925e67a7ef364c9054e68ca6</span></p><p>目标 SHA-256<span class="mono">07cedb0c4b014cf5b39aeeab08ceb458e8e9587763f019d03e7e06a2d4dd084d</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+351 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_profile_metadata_v3.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L13443">查看原补丁 L13443</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">21ff66bc8342df68a83d7d94847c4f3a40dbb316</span></p><p>试合并 blob<span class="mono">21ff66bc8342df68a83d7d94847c4f3a40dbb316</span></p><p>目标 SHA-256<span class="mono">2eee94c128450193979565b0c8c48a4eca112b768197dfc16905eb72740930e9</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+297 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_profile_metadata_v4.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L13746">查看原补丁 L13746</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">6b277eca4aebf98dd064c52e2eb85274a91df659</span></p><p>试合并 blob<span class="mono">6b277eca4aebf98dd064c52e2eb85274a91df659</span></p><p>目标 SHA-256<span class="mono">69ee41248d49b7eb88f6bb556b2dfaf7cc5b1d58276f4667c5c88a13e6d0f5b6</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+297 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_qemu_domain.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L14049">查看原补丁 L14049</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">0636937b15d7fd0b3af5074414bc1ddf516d69aa</span></p><p>试合并 blob<span class="mono">0636937b15d7fd0b3af5074414bc1ddf516d69aa</span></p><p>目标 SHA-256<span class="mono">a3616331c9f482f82b34ce862fef80e692dd61e94303486dbc0a663b7057bfb8</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+461 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_qemu_profile.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L14516">查看原补丁 L14516</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">5cc933f4535fe1948e59a33ba5c46081e42b9916</span></p><p>试合并 blob<span class="mono">5cc933f4535fe1948e59a33ba5c46081e42b9916</span></p><p>目标 SHA-256<span class="mono">baf698f4c102ab2853acd4a157dd648282917762e416d5d48b5bf74f7e0211de</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+75 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_recovery_context_v3.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L14597">查看原补丁 L14597</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">e119c53ed26f3db98790a79e289a32681a5ca6e0</span></p><p>试合并 blob<span class="mono">e119c53ed26f3db98790a79e289a32681a5ca6e0</span></p><p>目标 SHA-256<span class="mono">4a33585006b289e5975afd450e39635c27aeebbb0b2b2a71c19b9364d4e3f8f8</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+110 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_recovery_context_v4.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L14713">查看原补丁 L14713</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">5161a9b8e4bfac394c97cdd732dfa641a2fad0d0</span></p><p>试合并 blob<span class="mono">5161a9b8e4bfac394c97cdd732dfa641a2fad0d0</span></p><p>目标 SHA-256<span class="mono">86046d63c767405d08f3f728df06cf60d2dbad839bbe08cbea5cc1f740fffe0d</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+95 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+<tr data-set="tests" data-state="add"><td><details><summary>guest-linux/aarch64/tests/test_uflow_terminal_domain_v2.py</summary><div class="fileinfo">
+<p><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch#L14814">查看原补丁 L14814</a></p>
+<p>基线 blob<span class="mono">无该路径</span></p><p>当前 blob<span class="mono">无该路径</span></p><p>原补丁目标 blob<span class="mono">5a9119273a6faff3e20c4ce3e64e72a50b52add0</span></p><p>试合并 blob<span class="mono">5a9119273a6faff3e20c4ce3e64e72a50b52add0</span></p><p>目标 SHA-256<span class="mono">b4030d5b685eec2cf7f7a176fed1f4e31f3248cb884130d8d07f0f40b091dd33</span></p>
+<p>模式 <code>100644</code> · 1 个差异块，全部正向通过</p>
+
+</div></details></td><td><span class="tag slate">缺新增文件</span></td><td class="mono">+81 / −0</td><td>一致</td><td>随对应能力迁移，补齐历史依赖与新基线的对照。</td></tr>
+</tbody></table><p class="box" id="none" hidden>没有匹配项。请缩短关键词或清除筛选。</p></div>
+<p class="note">“缺新增文件”表示目标路径在当前树不存在。“缺修改”表示原文件仍与锁定基线一致。“同文件改动”表示补丁和主线都改了该文件，当前带上下文的完整补丁可以自动合并。</p>
+<h3>版本、复核方法与验证范围</h3>
+<div class="table-shell narrow"><table><thead><tr><th>来源</th><th>比较基准</th><th>本次取样</th></tr></thead><tbody>
+<tr><td>UFlow</td><td>共享池基线 · main <a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/commit/4f855e7f6c9b2446c211b2541ac4c13a065279d5">4f855e7f</a></td><td>uflow/a5-supernode-native <a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/commit/f1f459b6b97196e632d80fbb62b7cb658766a956">f1f459b6</a>，两个分支的补丁字节一致</td></tr>
+<tr><td>ub_sim</td><td><code>abeec108</code> + 主仓库补丁</td><td>master <a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/ub_sim/commit/b2cc2286d6448701aa679bfcf4889af4ea08d57e">b2cc2286</a></td></tr>
+<tr><td>QEMU</td><td><code>f2ef54f4</code> + 完整 QEMU 补丁</td><td>ub_sim <a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/qemu/commit/170fe66e05d0e97ff8ca06966dd3a05c93413712">170fe66e</a></td></tr>
+<tr><td>mem_service</td><td><code>546985e2</code></td><td>ub_sim <a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/mem_service/commit/8cfcc2ad5b0365ee7e5874d74c640258d61a2ed3">8cfcc2ad</a>，与当前 gitlink 和 lock 一致</td></tr>
+<tr><td>kernel_ub</td><td><code>c2def7c9</code></td><td><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/kernel/commit/c2def7c931e6451d89727dec0c6f892abe28ba00">c2def7c9</a>，核验了本机已有 Image 的内嵌配置</td></tr>
+</tbody></table></div>
+<details class="evidence" id="hashes"><summary>展开完整提交、补丁和树摘要</summary><div>
+<pre>UFlow  f1f459b6b97196e632d80fbb62b7cb658766a956
+main   4f855e7f6c9b2446c211b2541ac4c13a065279d5
+
+patches/ub_sim.patch
+  base       abeec108a1607feb37218d0d89987e37c579d567
+  HEAD       b2cc2286d6448701aa679bfcf4889af4ea08d57e
+  SHA-256    69206901d21b3436ddc493860b82a5f7b063fd50b61cf164d4b4948a2dd541ff
+  旧目标树   2c3dc12f44d971c31264d34bbdde0a432af9d07f
+  试合并树   744e7829ebe7e521edea00f7953289c17a442d4d
+
+patches/qemu-managed-pool.patch
+  base       f2ef54f454b661e551a8619f9feb7406752a1b1a
+  HEAD       170fe66e05d0e97ff8ca06966dd3a05c93413712
+  SHA-256    313b8ccdc88cb2e500282c4ca3763559397c70eec94a00de1786c010c91f5533
+  旧目标树   1375e10a0355df9c6550f5f72712748d19a78275
+  试合并树   3ded80f2f90ba470acab01a253b7c7a133d17945
+
+mem_service
+  旧锁       546985e26bce60798fa3f88329c3fbed8350c798
+  当前       8cfcc2ad5b0365ee7e5874d74c640258d61a2ed3
+
+kernel_ub    c2def7c931e6451d89727dec0c6f892abe28ba00
+Image · 本次本地读取的 SHA-256
+  0a763d1d79c5fbd353bf915f2c2ac4876dfaa290e5cfd4eeb6ba3f10d91a040f
+Image · 原散页配置要求的历史候选 SHA-256
+  95165fea380ed231b609d4a2a71cfe9b877cac52b7bc44e39a870c839a676ada</pre>
+<p class="note">试合并树由隔离 Git 索引生成，用于重算比对。主仓库树沿用原有子模块指针，QEMU 树单独校验。两个索引都没有生成发布提交。</p>
+</div></details>
+<details class="evidence"><summary>如何复核这次 P0 审查</summary><div>
+<ol>
+<li>读取 UFlow 的 <code>dependencies/locked-sources.json</code>。验证补丁 SHA-256、路径集合，再在每个仓库的独立临时克隆中加载锁定基线并应用对应顶层补丁。核对生成的 tree ID、模式、Git blob 与逐文件 SHA-256。</li>
+<li>以各自当前 HEAD 重建临时索引。分别检查整包与每个差异块是否可以正向、反向应用。在独立的干净索引中执行普通应用和三方应用，核对结果树和未合并条目。</li>
+<li>将旧补丁结果到新试合并结果的增删行与基线到当前主线的增删行逐项核对。额外重放 <code>managed-lease-cache-v1</code> 与 <code>managed-write-v1</code> 的历史组合，比较两种补丁路径的结果。</li>
+<li>三个测试目录复用相同的当前主线测试源码和内核声明。比较原始 QEMU、仅散页修复、完整补丁。独立抽取 <code>ummu_dma_s1_translate_page</code> 与 <code>gsva_arm_mmu_translate_full</code>，确认历史目标、当前完整补丁及散页候选中的这两个函数逐字节相同，再运行合成夹具。</li>
+</ol>
+<h3>复核命令</h3>
+<p class="note">以下 Git 命令只读检查。将路径替换为相应的干净检出，测试命令在各候选树的 guest-linux/aarch64/tests 下运行。</p>
+<pre>git -C &lt;ub_sim&gt; apply --check &lt;UFlow&gt;/dependencies/patches/ub_sim.patch
+git -C &lt;qemu&gt; apply --check &lt;UFlow&gt;/dependencies/patches/qemu-managed-pool.patch
+git -C &lt;qemu&gt; diff -U0 f2ef54f4 170fe66e -- hw/ub/ub_ubc.c hw/ub/hisi/ubc_msgq.c
+
+python3 -B -m unittest -v test_gsva_home test_gsva_import_wire test_gsva_view_release test_ub_link_rx_budget</pre>
+<h3>证据边界</h3>
+<p>首次审查覆盖指定提交的源码差异、合并可行性、定向宿主机契约和静态语法。后续构建和双 Guest 验收见<a href="#candidate">候选版实测</a>。远端物理设备、A5 原生与 Serving 全量回归仍需在对应目标环境验收。</p>
+</div></details>
+<div class="src"><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/locked-sources.json#L1">锁定来源</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/ub_sim.patch">ub_sim.patch</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/dependencies/patches/qemu-managed-pool.patch">qemu-managed-pool.patch</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/UFlow/blob/f1f459b6b97196e632d80fbb62b7cb658766a956/plan/uflow_framework_scope.md#L119">UFlow 对象模型</a><a target="_blank" rel="noopener noreferrer" href="https://github.com/LL-mixed/mem_service/blob/8cfcc2ad5b0365ee7e5874d74c640258d61a2ed3/docs/design.md#L13">mem_service 设计</a></div>
+</section>
+</main>
+<footer class="footer"><div class="wrap">2026-12-15　·　单文件离线报告。图表、清单与候选补丁包均已内嵌。源代码链接指向对应的 GitHub 提交，访问时需要网络和相应权限。</div></footer>
+<script>
+(function(){
+  const byId = id => document.getElementById(id)
+  const source = byId('source')
+  const state = byId('state')
+  const query = byId('query')
+  const rows = [...byId('matrix').rows]
+  const search = rows.map(row => row.textContent.toLowerCase())
+  function filter(){
+    const term = query.value.trim().toLowerCase()
+    let count = 0
+    rows.forEach((row,index)=>{
+      const matchesSource = source.value==='all' || source.value===row.dataset.set ||
+        (source.value==='ub_sim' && row.dataset.set!=='qemu')
+      const matchesState = state.value==='all' || state.value===row.dataset.state
+      row.hidden = !(matchesSource && matchesState && search[index].includes(term))
+      if(!row.hidden) count++
+    })
+    byId('found').textContent = count+' / '+rows.length
+    byId('none').hidden = count!==0
+    byId('files').scrollTop = 0
+  }
+  source.addEventListener('change',filter)
+  state.addEventListener('change',filter)
+  query.addEventListener('input',filter)
+  byId('reset').addEventListener('click',()=>{
+    source.value=state.value='all'
+    query.value=''
+    filter()
+    query.focus()
+  })
+  let folded=[]
+  window.addEventListener('beforeprint',()=>{
+    folded=[...document.querySelectorAll('details.evidence:not([open])')]
+    folded.forEach(d=>d.open=true)
+  })
+  window.addEventListener('afterprint',()=>folded.forEach(d=>d.open=false))
+  byId('print').addEventListener('click',()=>window.print())
+  const anchors = [...document.querySelectorAll('nav a')]
+  const sections = anchors.map(a=>byId(a.hash.slice(1)))
+  function mark(){
+    let active=0
+    sections.forEach((s,i)=>{if(s.getBoundingClientRect().top<=135) active=i})
+    anchors.forEach((a,i)=>a.classList.toggle('active',active===i))
+  }
+  window.addEventListener('scroll',mark,{passive:true})
+  mark()
+  filter()
+})()
+</script>
+</body>
+</html>

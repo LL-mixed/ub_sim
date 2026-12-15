@@ -80,6 +80,13 @@ class UbDeviceInstantiationContractTest(unittest.TestCase):
                 f"UB_SIM_EXPERIMENTAL_FEATURES={features}", source, name
             )
 
+    def test_obmm_provider_conformance_enables_required_gsva_routes(self):
+        runner = (REPO_ROOT / "guest-linux/aarch64/scripts/run_ub_dual_node_apps.sh").read_text()
+        gsva_apps = runner.split('elif [[ "$APPEND_EXTRA" == *"linqu_obmm_gsva=1"*', 1)[1]
+        self.assertIn('linqu_mem_service_obmm_provider_conformance=1',
+                      gsva_apps.split("]]; then", 1)[0])
+        self.assertIn('UB_SIM_EXPERIMENTAL_FEATURES="$experimental_features"', gsva_apps)
+
     def test_qemu_build_stamp_tracks_ub_device_instantiation_sources(self):
         builder = (
             REPO_ROOT / "guest-linux/aarch64/scripts/build_qemu_binary.sh"
@@ -88,6 +95,7 @@ class UbDeviceInstantiationContractTest(unittest.TestCase):
         self.assertIn('$SRC_DIR/hw/arm/virt.c', builder)
         self.assertIn('$SRC_DIR/include/hw/arm/virt.h', builder)
         self.assertIn('$SRC_DIR/target/arm/tcg/tlb_helper.c', builder)
+        self.assertIn("-name '*.inc'", builder)
 
     def test_wait_ioctl_uses_completion_abi(self):
         npu_doc = (REPO_ROOT / "docs/sim_ub_attached_npu_design.md").read_text(

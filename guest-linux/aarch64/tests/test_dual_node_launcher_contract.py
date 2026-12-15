@@ -64,6 +64,12 @@ class DualNodeLauncherContractTest(unittest.TestCase):
         self.assertNotIn("cleanup_serial_runtime' EXIT INT TERM", self.launcher)
 
     def test_cleanup_keeps_other_runs_and_is_idempotent(self):
+        for node in ("A", "B"):
+            self.assertIn(
+                f'local node{node.lower()}_pid_file="$OUT_DIR/ub_node{node}.apps.'
+                '${RUN_ID}.${iter}.pid"',
+                self.launcher,
+            )
         function = "cleanup_all_app_pid_files() {" + self.launcher.split(
             "cleanup_all_app_pid_files() {", 1
         )[1].split("\nwrite_serial_manifest()", 1)[0]

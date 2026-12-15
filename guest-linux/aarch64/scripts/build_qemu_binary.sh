@@ -85,7 +85,7 @@ qemu_source_signature() {
   local file
 
   find "$SRC_DIR/hw/ub" "$SRC_DIR/include/hw/ub" -type f \
-    \( -name '*.c' -o -name '*.h' -o -name 'meson.build' -o -name 'trace-events' \) \
+    \( -name '*.c' -o -name '*.h' -o -name '*.inc' -o -name 'meson.build' -o -name 'trace-events' \) \
     -print 2>/dev/null |
     {
       cat
@@ -110,6 +110,7 @@ qemu_source_signature() {
         "$SRC_DIR/tests/unit/test-gsva-retire.c" \
         "$SRC_DIR/tests/unit/test-gsva-home.c" \
         "$SRC_DIR/tests/unit/test-gsva-token-rotation.c" \
+        "$SRC_DIR/tests/unit/test-uflow-managed.c" \
         "$SRC_DIR/tests/unit/meson.build" \
         "$SRC_DIR/include/hw/ub/linqu_bridge_lock.h"
     } |
@@ -525,7 +526,8 @@ obmm_tests_ready() {
      -x "$BUILD_DIR/tests/unit/test-gsva-route-lifetime" &&
      -x "$BUILD_DIR/tests/unit/test-gsva-retire" &&
      -x "$BUILD_DIR/tests/unit/test-gsva-home" &&
-     -x "$BUILD_DIR/tests/unit/test-gsva-token-rotation" ]]
+     -x "$BUILD_DIR/tests/unit/test-gsva-token-rotation" &&
+     -x "$BUILD_DIR/tests/unit/test-uflow-managed" ]]
 }
 
 TEST_TARGETS_READY=1
@@ -582,6 +584,7 @@ if (( BUILD_OBMM_TESTS == 1 )); then
     tests/unit/test-gsva-retire
     tests/unit/test-gsva-home
     tests/unit/test-gsva-token-rotation
+    tests/unit/test-uflow-managed
   )
 fi
 echo "[build_qemu_binary] building ${BUILD_TARGETS[*]}" >&2

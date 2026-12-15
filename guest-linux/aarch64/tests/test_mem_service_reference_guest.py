@@ -473,6 +473,29 @@ class ReferenceGuestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validator.validate_qemu("GSVA_MAP: obmm bootstrap route\nSIM_DEC: MAP success\n", views)
 
+    def test_disjoint_bootstrap_requires_exact_publication_and_retirement(self):
+        views = validator.validate(*fixture(1), 1, 41, 7)["views"]
+        identity = "map_id=8 segment_id=0x1 home_va=0xffffffe00000"
+        lines = [
+            f"GSVA_MAP: {identity} size=0x200000 epoch=1 p_tag=50386 cache_policy=4 source=1 profile=1",
+            "GSVA_MAP: obmm bootstrap route segment=0x1 home_va=0xffffffe00000 "
+            "backing=0x1bf800000 size=0x200000 token=96 map_id=0x8 managed=0",
+            qemu_fixture(),
+            f"GSVA_UNMAP: {identity} epoch=1 tombstone=no",
+            "GSVA_UNMAP: OBMM export route retired segment=0x1 map_id=0x8",
+        ]
+        text = "\n".join(lines)
+        routes = validator.validate_qemu(text, views)
+        self.assertEqual(routes, validator.validate_qemu(qemu_fixture(), views))
+        for index in range(len(lines)):
+            with self.subTest(missing=index), self.assertRaises(ValueError):
+                validator.validate_qemu("\n".join(lines[:index] + lines[index + 1:]), views)
+        for old, new in (("managed=0", "managed=1"), ("map_id=0x8", "map_id=0x7"),
+                         ("0xffffffe00000", "0x700000600000"), ("epoch=1", "epoch=2"),
+                         ("cache_policy=4", "cache_policy=1"), ("token=96", "token=0")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                validator.validate_qemu(text.replace(old, new), views)
+
     def test_generation_comes_from_allocation_receipt(self):
         source = (ROOT / "guest-linux/aarch64/initramfs/run_app").read_text()
         helper = "mem_service_object_share_reference_ops() (" + source.split(

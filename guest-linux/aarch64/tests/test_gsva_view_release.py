@@ -155,6 +155,14 @@ static GsvaRouteEntry *active, *tombstone;
 static unsigned flushes, fences, invalidations, unmaps, stats_calls;
 static int fence_result, key_result;
 static bool kept_tombstone, stats_success;
+static unsigned revoked;
+static bool grant_live;
+static int ubc_uflow_managed_invalidate(BusControllerDev *dev,
+    const GsvaKeyV1 *key, bool revoke)
+{ assert(dev && active && key && revoke && active->state == GSVA_ROUTE_STALE);
+  revoked++; return GSVA_OK; }
+static bool ubc_uflow_managed_blocks_close(BusControllerDev *dev, const GsvaKeyV1 *key)
+{ assert(dev && key && revoked); return grant_live; }
 static int gsva_key_validate(const GsvaKeyV1 *key)
 { return key ? key_result : GSVA_ERR_BAD_VERSION; }
 static void gsva_tables_init(void) {}
@@ -188,7 +196,10 @@ int main(void) {
   active=&route;
   assert(ubc_gsva_drain_local_holder(&dev,&key,7)==GSVA_ERR_COH_PENDING);
   assert(route.state==GSVA_ROUTE_STALE && flushes==1 && !fences && !unmaps);
-  dev.gsva_strict_io_depth=0; fence_result=-1;
+  dev.gsva_strict_io_depth=0; grant_live=true;
+  assert(ubc_gsva_drain_local_holder(&dev,&key,7)==GSVA_ERR_COH_PENDING);
+  assert(revoked==2 && !fences && !unmaps && route.cpu_window_mapped);
+  grant_live=false; fence_result=-1;
   assert(ubc_gsva_drain_local_holder(&dev,&key,7)==GSVA_ERR_COH_TIMEOUT);
   assert(fences==1 && !invalidations && !unmaps && !dev.gsva_unmap_in_progress);
   fence_result=0;
@@ -198,8 +209,10 @@ int main(void) {
   assert(!ubc_gsva_drain_local_holder(&dev,&key,7));
   assert(fences==2 && unmaps==1);
   GsvaKeyV1 stale=key; stale.epoch++;
+  unsigned before = revoked;
   assert(ubc_gsva_quarantine_local_holder(&dev,&stale,7)==GSVA_ERR_STALE_EPOCH);
   assert(ubc_gsva_quarantine_local_holder(&dev,&key,6)==GSVA_ERR_KEY_MISMATCH);
+  assert(revoked == before);
   tombstone=0; active=&route; route.cpu_window_mapped=true;
   route.backing_token_id=0; route.state=GSVA_ROUTE_ACTIVE;
   assert(ubc_gsva_quarantine_local_holder(&dev,&key,7)==GSVA_ERR_FEATURE_MISSING);
@@ -521,6 +534,9 @@ static struct { struct { BusControllerDev *ubc_dev; } *bcs; } decoder, *g_sim_de
 static unsigned retired, removed, fenced, invalidated, detached, unmapped, flushed;
 static int fence_error, remove_error;
 static bool tombstone;
+static bool grant_live;
+static bool ubc_uflow_managed_blocks_close(BusControllerDev *dev, const Key *key)
+{ assert(dev && key && key->home_va == 4096); return grant_live; }
 static int sim_dec_handle_gsva_unmap(const SimDecGsvaUnmapReq *, SimDecGsvaUnmapResp *);
 static void gsva_tables_init(void) {}
 static int obmm_coh_send_fence(void *dev, uint32_t cna, uint64_t va, uint64_t size, uint32_t token)
@@ -553,6 +569,11 @@ int main(void) {
   typeof(*decoder.bcs) bcs = {.ubc_dev=&dev}; decoder.bcs=&bcs;
   g_gsva_routes.routes=&route;
   SimDecGsvaUnmapReq req = {.version=2, .map_id=42}; SimDecGsvaUnmapResp resp;
+  grant_live=true;
+  assert(sim_dec_handle_gsva_unmap(&req,&resp) && resp.error==GSVA_ERR_COH_PENDING);
+  assert(route.state==GSVA_ROUTE_ACTIVE && route.cpu_window_mapped);
+  assert(!fenced && !retired && !removed && !unmapped && !dev.gsva_unmap_in_progress);
+  grant_live=false;
   assert(sim_dec_handle_gsva_unmap(&req,&resp) && resp.error==GSVA_ERR_COH_PENDING);
   assert(route.state==GSVA_ROUTE_STALE && route.cpu_window_mapped);
   assert(!fenced && !removed && !unmapped && !dev.gsva_unmap_in_progress);

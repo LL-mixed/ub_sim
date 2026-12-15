@@ -303,7 +303,35 @@ def validate_qemu(text, views):
     allocation_segments = {}
     active = None
     routes = []
+    # A peer canary is a local OBMM export, independent of the remote
+    # reader windows. Require a complete, disjoint lifecycle for each ID.
+    bootstrap = {}
+    published = set()
+    unmapped = set()
+    publish = "GSVA_MAP: obmm bootstrap route"
+    retire = "GSVA_UNMAP: OBMM export route retired"
     for line in text.splitlines():
+        if line.startswith(publish + " "):
+            row = records(line, publish)[0]
+            mapping = int(row["map_id"], 0)
+            require(mapping in bootstrap and mapping not in published and
+                    row["managed"] == "0" and int(row["token"], 0) > 0 and
+                    int(row["backing"], 0) > 0 and int(row["size"], 0) == 2097152 and
+                    bootstrap[mapping][1:3] == (int(row["segment"], 0),
+                                                 int(row["home_va"], 0)),
+                    "invalid OBMM bootstrap publication")
+            published.add(mapping)
+            continue
+        if line.startswith(retire + " "):
+            row = records(line, retire)[0]
+            mapping = int(row["map_id"], 0)
+            require(mapping in unmapped and
+                    bootstrap[mapping][1] == int(row["segment"], 0),
+                    "invalid OBMM bootstrap retirement")
+            del bootstrap[mapping]
+            unmapped.remove(mapping)
+            published.remove(mapping)
+            continue
         opening = line.startswith("GSVA_MAP: map_id=")
         closing = line.startswith("GSVA_UNMAP: map_id=")
         if not opening and not closing:
@@ -312,6 +340,22 @@ def validate_qemu(text, views):
         row = records(line, prefix)[0]
         identity = tuple(int(row[name], 0) for name in
                          ("map_id", "segment_id", "home_va", "epoch"))
+        mapping, _, base, epoch = identity
+        if opening and row["source"] == "1":
+            require(mapping not in seen and all(value > 0 for value in identity) and
+                    int(row["size"], 0) == 2097152 and row["profile"] == "1" and
+                    row["cache_policy"] == "4" and epoch == 1 and
+                    all(abs(base - reader) >= 2097152 for reader in expected),
+                    "invalid or overlapping OBMM bootstrap route")
+            seen.add(mapping)
+            bootstrap[mapping] = identity
+            continue
+        if closing and mapping in bootstrap:
+            require(mapping in published and mapping not in unmapped and
+                    bootstrap[mapping] == identity and row["tombstone"] == "no",
+                    "OBMM bootstrap cleanup identity mismatch")
+            unmapped.add(mapping)
+            continue
         if opening:
             require(active is None and identity[0] not in seen and
                     all(value > 0 for value in identity), "invalid or overlapping strict route")
@@ -335,6 +379,7 @@ def validate_qemu(text, views):
             require(active == identity and row["tombstone"] == "no",
                     "strict route cleanup identity mismatch")
             active = None
+    require(not bootstrap, "incomplete OBMM bootstrap lifecycle")
     require(active is None and len(routes) == len(expected), "incomplete strict route lifecycle")
     require(text.count("GSVA_MAP: cpu_window registered ") == len(expected) and
             text.count("GSVA_UNMAP: cpu_window removed ") == len(expected),

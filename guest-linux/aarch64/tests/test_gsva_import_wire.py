@@ -46,6 +46,46 @@ typedef struct {
 static struct { struct { void *ubc_dev; } *bcs; } decoder, *g_sim_decoder = &decoder;
 static int token_error, io_error;
 static unsigned reads, writes;
+enum { UNMANAGED, READ_GRANT, WRITE_GRANT };
+static int grant, managed_error;
+static unsigned managed_reads, managed_writes;
+static bool uflow_mw_cpu_read(GsvaRouteEntry *route, uint64_t offset,
+    uint8_t *bytes, uint32_t length, MemTxResult *result)
+{
+  assert(route && !token_error && offset == 0 && length == 8);
+  if (grant != WRITE_GRANT) { return false; }
+  managed_reads++;
+  memset(bytes, 0x37, length);
+  *result = managed_error;
+  return true;
+}
+static bool uflow_mc_cpu_read(GsvaRouteEntry *route, uint64_t offset,
+    uint8_t *bytes, uint32_t length, MemTxResult *result)
+{
+  assert(route && !token_error && offset == 0 && length == 8);
+  assert(grant != WRITE_GRANT);
+  if (grant != READ_GRANT) { return false; }
+  managed_reads++;
+  memset(bytes, 0x29, length);
+  *result = managed_error;
+  return true;
+}
+static bool uflow_mc_cpu_write_blocked(GsvaRouteEntry *route, uint64_t offset,
+    uint32_t length)
+{
+  assert(route && !token_error && offset == 0 && length == 8);
+  return grant == READ_GRANT;
+}
+static bool uflow_mw_cpu_write(GsvaRouteEntry *route, uint64_t offset,
+    const uint8_t *bytes, uint32_t length, MemTxResult *result)
+{
+  assert(route && !token_error && offset == 0 && length == 8);
+  assert(grant != READ_GRANT && bytes[0] == 0x6b);
+  if (grant != WRITE_GRANT) { return false; }
+  managed_writes++;
+  *result = managed_error;
+  return true;
+}
 static int gsva_route_validate_token(const GsvaRouteEntry *route, uint32_t cna,
                                     uint32_t id, uint32_t value, uint32_t access)
 { (void)route; assert(cna == 7 && id == 2 && value == 3 && (access == 1 || access == 2));
@@ -88,6 +128,21 @@ int main(void) {
   assert(sim_dec_gsva_cpu_window_read(&route, UINT64_MAX, &value, 8, 0) == MEMTX_DECODE_ERROR);
   assert(sim_dec_gsva_cpu_window_write(&route, 4093, 0x6b, 8, 0) == MEMTX_DECODE_ERROR);
   assert(reads == 2 && writes == 2);
+  token_error = io_error = 0;
+  grant = READ_GRANT;
+  assert(sim_dec_gsva_cpu_window_read(&route, 0, &value, 8, 0) == MEMTX_OK);
+  assert(value == 0x2929292929292929ULL);
+  assert(sim_dec_gsva_cpu_window_write(&route, 0, 0x6b, 8, 0) == MEMTX_ACCESS_ERROR);
+  managed_error = MEMTX_ACCESS_ERROR;
+  assert(sim_dec_gsva_cpu_window_read(&route, 0, &value, 8, 0) == managed_error);
+  grant = WRITE_GRANT;
+  assert(sim_dec_gsva_cpu_window_read(&route, 0, &value, 8, 0) == managed_error);
+  assert(sim_dec_gsva_cpu_window_write(&route, 0, 0x6b, 8, 0) == managed_error);
+  managed_error = 0;
+  assert(sim_dec_gsva_cpu_window_write(&route, 0, 0x6b, 8, 0) == MEMTX_OK);
+  assert(sim_dec_gsva_cpu_window_read(&route, 0, &value, 8, 0) == MEMTX_OK);
+  assert(value == 0x3737373737373737ULL);
+  assert(managed_reads == 4 && managed_writes == 2 && reads == 2 && writes == 2);
   return 0;
 }
 """
@@ -99,6 +154,76 @@ int main(void) {
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_strict_receipt_never_copies_invalid_or_stale_data(self):
+        compiler = shutil.which("cc")
+        if not compiler:
+            self.skipTest("requires C compiler")
+        source = (QEMU / "ub_ubc.c").read_text()
+        start = source.index("static void ubc_deliver_sim_dec_read_resp(")
+        function = source[start:source.index("\n}", start) + 2]
+        header = (ROOT / "vendor/qemu_8.2.0_ub/include/hw/ub/ub_ubc.h").read_text()
+        response = re.search(r"typedef struct QEMU_PACKED UBCSimDecReadRespPldHdr "
+                             r"\{.*?\n\} UBCSimDecReadRespPldHdr;", header, re.S)[0]
+        program = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#define qemu_log(...) ((void)0)
+#define QEMU_PACKED __attribute__((packed))
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+static bool ubc_trace_data_path_enabled(void) { return false; }
+typedef struct {
+  unsigned gsva_strict_io_depth;
+  struct {
+    bool pending;
+    uint32_t req_id, peer_cna, expect_len, actual_len;
+    int status;
+    uint8_t *buf;
+  } sim_dec_sync_read;
+} BusControllerDev;
+""" + response + "\n" + function + r"""
+int main(void) {
+  uint8_t dst[2] = {0}, src[3] = {1, 2, 3};
+  for (int i = 0; i < 10; i++) {
+    BusControllerDev dev = {.gsva_strict_io_depth = i != 9,
+      .sim_dec_sync_read = {.pending=true, .req_id=5, .peer_cna=8,
+                            .expect_len=2, .buf=dst}};
+    UBCSimDecReadRespPldHdr hdr = {.req_id=5, .data_len=2};
+    unsigned size = 2;
+    memset(dst, 0, sizeof(dst));
+    if (i == 0) { hdr.rsvd = 1; }
+    if (i == 1) { hdr.status = 1; }
+    if (i == 2) { hdr.data_len = 1; }
+    if (i == 3) { hdr.data_len = 3; }
+    if (i == 4) { size = 1; }
+    if (i == 5 || i == 9) { size = 3; }
+    ubc_deliver_sim_dec_read_resp(&dev, &hdr, i == 6 ? NULL : src,
+                                  size, i == 7 ? 9 : 8);
+    assert(dev.sim_dec_sync_read.pending == (i == 7));
+    if (i < 8) {
+      assert(!dst[0] && !dst[1] && !dev.sim_dec_sync_read.actual_len);
+      if (i != 7) {
+        assert(dev.sim_dec_sync_read.status == (i == 1 ? -EIO : -EPROTO));
+      }
+    } else {
+      assert(!memcmp(dst, src, 2) && dev.sim_dec_sync_read.actual_len == 2);
+      assert(!dev.sim_dec_sync_read.status);
+    }
+  }
+  return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            binary = str(pathlib.Path(directory) / "strict-receipt")
+            build = subprocess.run(
+                [compiler, "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", binary],
+                input=program, capture_output=True, text=True, timeout=15)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([binary], capture_output=True, text=True, timeout=5)
+            self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_strict_io_receiver_denies_failed_translation(self):
         compiler = shutil.which("cc")
