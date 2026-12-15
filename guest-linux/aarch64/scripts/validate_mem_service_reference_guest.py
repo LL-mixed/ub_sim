@@ -413,8 +413,20 @@ def validate_qemu(text, views):
     return routes
 
 
+def verify_transfer_contracts(node_a, node_b):
+    expected = dict(dispatched_once="1", invisible_before_ack="1", lost_ack_held="1")
+    for node in (node_a, node_b):
+        require(records(node, "transfer_intent=pass") == [expected] and
+                records(node, "range_lease=pass") == [
+                    dict(unit="65536", shared_reads="2", disjoint_writes="2",
+                         unknown_held="1", reserved="0")],
+                "missing or inconsistent range/transfer results")
+    return {"guest_contracts": 2, "transfer_checks": expected}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-transfer", action="store_true")
     parser.add_argument("--uflow-policy", action="store_true")
     parser.add_argument("--node-a", type=Path, required=True)
     parser.add_argument("--node-b", type=Path, required=True)
@@ -429,6 +441,8 @@ def main():
                           args.seed, args.incarnation, args.uflow_policy)
         if args.uflow_policy:
             result.update(policy_queries=args.iterations * 4, concurrent_creates=args.iterations)
+        if args.require_transfer:
+            result.update(verify_transfer_contracts(args.node_a.read_text(), args.node_b.read_text()))
         qemu = args.qemu_b.read_text()
         result["reader_routes"] = validate_qemu(qemu, result["views"])
         result["qemu_b_sha256"] = hashlib.sha256(qemu.encode()).hexdigest()

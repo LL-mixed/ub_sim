@@ -143,6 +143,16 @@ def qemu_fixture(iterations=1):
 
 
 class ReferenceGuestTests(unittest.TestCase):
+    def test_transfer_requires_both_guests_to_drain_or_isolate(self):
+        fixture = ("range_lease=pass unit=65536 shared_reads=2 disjoint_writes=2 "
+                   "unknown_held=1 reserved=0\ntransfer_intent=pass dispatched_once=1 "
+                   "invisible_before_ack=1 lost_ack_held=1\n")
+        self.assertEqual(validator.verify_transfer_contracts(fixture, fixture)["guest_contracts"], 2)
+        for bad in ("", fixture + fixture, fixture.replace("held=1", "held=0"),
+                    fixture.replace("reserved=0", "reserved=1")):
+            with self.assertRaises(ValueError):
+                validator.verify_transfer_contracts(fixture, bad)
+
     def test_policy_requires_the_memory_service_app(self):
         run = subprocess.run([str(SCRIPTS / "run_ub_dual_node_apps.sh"),
                               "--app", "chat", "--uflow-policy"], capture_output=True, text=True)
