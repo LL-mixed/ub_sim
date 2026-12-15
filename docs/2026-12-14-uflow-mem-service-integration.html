@@ -465,7 +465,7 @@ pool-agent    4cc821aac9bf5fa021f51fa52fb4805b5c1d913726f258d6a04aa4bf442df307</
 <li><div class="phase">P0</div><div><h4>冻结兼容组合　<span class="tag">模拟器专项通过 · 本地提交</span></h4>
 <p>跟踪两份顶层补丁的来源，分离散页修复与读写扩展。先修复 3 个测试夹具，再更新源码锁、内核和 ELF 证据。校验 A3 主线和 A5 分支各自的 SDK 入口。</p>
 <p><b>验收</b>　干净检出可重建，两个官方锁校验均通过。基线和候选 22 项契约、散页专项、完整构建和双 Guest 映射、重复导入、正常退出均有独立结果。</p></div></li>
-<li><div class="phase">P1</div><div><h4>统一对象身份与发布</h4>
+<li><div class="phase">P1</div><div><h4>统一对象身份与发布　<span class="tag">双 Guest 通过</span></h4>
 <p>先让两个无 NPU 的 DDR 客户端走同一权威目录。A 写入并发布 64 KiB，B 解析、读取、验 checksum 并释放，A 退役。重启 UFlow 策略进程后重新查询已发布版本。</p>
 <p><b>验收</b>　同幂等键并发创建只产生一份物理分配。旧引用被拒绝，正常退出后 allocation、holder、mapping 与预算对账归零。</p></div></li>
 <li><div class="phase">P2</div><div><h4>统一共享池预算与范围租约</h4>
@@ -482,6 +482,13 @@ pool-agent    4cc821aac9bf5fa021f51fa52fb4805b5c1d913726f258d6a04aa4bf442df307</
 <p><b>验收</b>　故障和正常流程均可对账，已授权热路径没有新增逐次控制面 RPC。所有写入口均指向唯一目录后再退役兼容服务。</p></div></li>
 </ol>
 <div class="callout"><h4>迁移和回滚的共同条件</h4><p>先用影子读取比对新旧目录，禁止双写。按命名空间暂停新授权，排空或隔离旧义务，核对实际 backing 与代次，再切换唯一写入口。回滚时先冻结新写者，核实最新已提交版本和在途资源，再决定接管或维持隔离。历史回执不能直接恢复新访问权。</p></div>
+<h3>分阶段验收记录</h3>
+<div class="callout"><h4>P1 · 两次发布，八次独立查询</h4>
+<p>ub_sim <code>b6c1670</code> 与 UFlow <code>eb25aa5</code>。每轮并发发出两次相同的创建请求，同一代次仅产生一份物理导出。两轮代次分别为 1 和 5。每个对象的两个连续 32 KiB 视图覆盖全部 65,536 字节。写入、读回、发布引用、远端可见性和读取的校验值逐一匹配。</p>
+<p>读取方每个视图启动两次独立的 <code>uf-policy</code>，经本机 Memory Service CLI 解析同一版本，核对 256 字节引用后才开放读取。8 个 PID 不同。策略进程没有可写目录。6 次旧引用检查均被拒绝，8 个分配退役，双方 holder、映射、在途和 backing 预算归零。UFlow 单元检查 16 项，Guest 专项 32 项。</p>
+<p>在 Linux AArch64 上将两个项目并排检出，启动器会构建静态策略程序。其他布局可在配置文件中指定 <code>UFLOW_ROOT</code> 或 <code>UFLOW_POLICY_BIN</code>。</p>
+<pre>cd guest-linux/aarch64
+./scripts/run_ub_dual_node_apps.sh --app mem_service_object_share --uflow-policy</pre></div>
 <h3>CLI 与回归入口</h3>
 <div class="two">
 <div class="box"><h4>已有验证入口</h4><p>现有命令可作为后续远程回归的起点。QEMU 构建统一使用项目 wrapper。</p>
