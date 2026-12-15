@@ -43,9 +43,13 @@ MEM_SERVICE_ROOT="${MEM_SERVICE_ROOT:-$ROOT_DIR/../../mem_service}"
 if [[ -d "$MEM_SERVICE_ROOT" ]]; then
   MEM_SERVICE_ROOT="$(cd "$MEM_SERVICE_ROOT" && pwd)"
 fi
+if [[ -n "${UFLOW_CANDIDATE_LOCK:-}" && "$MEM_SERVICE_ROOT" -ef "${ROOT_DIR:h:h}/mem_service" ]]; then
+  echo "Use a separate committed MEM_SERVICE_ROOT with UFLOW_CANDIDATE_LOCK" >&2
+  exit 2
+fi
 python3 "$SCRIPT_DIR/verify_mem_service_source.py" \
   --mem-service-root "$MEM_SERVICE_ROOT" \
-  --lock-file "$ROOT_DIR/mem_service.lock"
+  --lock-file "${UFLOW_CANDIDATE_LOCK:-$ROOT_DIR/mem_service.lock}"
 OUT_DIR="$ROOT_DIR/out"
 INITRAMFS_DIR="$OUT_DIR/initramfs"
 PROBE_SRC="$ROOT_DIR/probe.c"
@@ -283,6 +287,10 @@ current_initramfs_signature() {
   printf 'cc=%s\n' "$AARCH64_LINUX_CC"
   write_signature_line "build_initramfs_script" "$SCRIPT_DIR/build_initramfs.sh"
   write_signature_line "mem_service_lock" "$ROOT_DIR/mem_service.lock"
+  if [[ -n "${UFLOW_CANDIDATE_LOCK:-}" ]]; then
+    write_signature_line "uflow_candidate_lock" "$UFLOW_CANDIDATE_LOCK"
+    write_signature_line "uflow_range_test" "$MEM_SERVICE_ROOT/tests/mem_service_range.c"
+  fi
   write_signature_line "busybox" "$BUSYBOX"
   write_signature_line "probe_src" "$PROBE_SRC"
   write_signature_line "urma_dp_src" "$URMA_DP_SRC"
@@ -903,6 +911,12 @@ cp "$SSD_TEST_BIN" "$INITRAMFS_DIR/bin/ssd_test"
 cp "$NPU_GSVA_TEST_BIN" "$INITRAMFS_DIR/bin/npu_gsva_test"
 cp "$SSD_GSVA_TEST_BIN" "$INITRAMFS_DIR/bin/ssd_gsva_test"
 cp "$MEM_SERVICE_CLI_BIN" "$INITRAMFS_DIR/bin/linqu_mem_service"
+if [[ -n "${UFLOW_CANDIDATE_LOCK:-}" ]]; then
+  "$AARCH64_LINUX_CC" -static -O2 -Wall -Wextra -Werror \
+    -I"$MEM_SERVICE_ROOT/components/mem_service" \
+    "$MEM_SERVICE_ROOT/tests/mem_service_range.c" "$MEM_SERVICE_ALLOCATION_SRC" \
+    -o "$INITRAMFS_DIR/bin/range-lease"
+fi
 if [[ -n "${UFLOW_POLICY_BIN:-}" ]]; then
   install -m 755 "$UFLOW_POLICY_BIN" "$INITRAMFS_DIR/bin/uf-policy"
 fi

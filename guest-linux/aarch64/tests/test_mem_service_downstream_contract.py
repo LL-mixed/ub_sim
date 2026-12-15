@@ -117,6 +117,13 @@ class MemServiceDownstreamContractTests(unittest.TestCase):
             source,
         )
 
+    def test_candidate_lock_cannot_override_the_official_checkout(self):
+        source = INITRAMFS_BUILDER.read_text()
+        self.assertIn('"$MEM_SERVICE_ROOT" -ef "${ROOT_DIR:h:h}/mem_service"', source)
+        self.assertIn('--lock-file "${UFLOW_CANDIDATE_LOCK:-$ROOT_DIR/mem_service.lock}"', source)
+        self.assertIn('write_signature_line "uflow_candidate_lock"', source)
+        self.assertIn('write_signature_line "uflow_range_test"', source)
+
     def test_initramfs_signature_tracks_mem_service_revision_and_lock(self):
         source = INITRAMFS_BUILDER.read_text()
 

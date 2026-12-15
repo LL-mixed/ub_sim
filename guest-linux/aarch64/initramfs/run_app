@@ -4337,6 +4337,9 @@ run_default_actions() {
   fi
 
   if has_flag "linqu_mem_service_object_share=1"; then
+    if has_flag "uflow_catalog=1"; then
+      /bin/range-lease --self-test || exit 1
+    fi
     run_mem_service_object_share || rc=$?
     ran_any="1"
   fi

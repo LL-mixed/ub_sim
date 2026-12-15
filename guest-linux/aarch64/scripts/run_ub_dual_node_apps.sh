@@ -1203,6 +1203,13 @@ if (( UFLOW_POLICY )); then
   export UB_SIM_EXPERIMENTAL_FEATURES=gsva
   export GSVA_MODE=arm_mmu GSVA_STRICT=1
   APPEND_EXTRA+=" uflow_policy=1"
+  if [[ -n "${UFLOW_CANDIDATE_LOCK:-}" ]]; then
+    if (( SKIP_GUEST_ARTIFACT_PREPARATION )) || [[ -z "${MEM_SERVICE_ROOT:-}" ]]; then
+      echo "Candidate validation requires MEM_SERVICE_ROOT and rebuilding guest artifacts" >&2
+      exit 2
+    fi
+    APPEND_EXTRA+=" uflow_catalog=1"
+  fi
   if (( ! SKIP_GUEST_ARTIFACT_PREPARATION )); then
     policy_root="${UFLOW_ROOT:-${WORKSPACE_ROOT:h}/UFlow}"
     if [[ -z "${UFLOW_POLICY_BIN:-}" && "$(uname -sm)" == "Linux aarch64" &&
@@ -4252,6 +4259,12 @@ run_iteration() {
       local -a policy_args=()
       if (( UFLOW_POLICY )); then
         policy_args+=(--uflow-policy)
+        if [[ -n "${UFLOW_CANDIDATE_LOCK:-}" ]]; then
+          for guest_log in "$nodea_guest_log" "$nodeb_guest_log"; do
+            assert_log_has "$guest_log" '^range_lease=pass .*unknown_held=1 reserved=0' \
+              "candidate range contract" || return 1
+          done
+        fi
       fi
       python3 "${SCRIPT_DIR}/validate_mem_service_reference_guest.py" \
         "${policy_args[@]}" \
