@@ -80,9 +80,9 @@ def expected_operations(node, key):
     return operations
 
 
-def validate_resources(text, node, iterations):
+def validate_resources(text, node, iterations, span=512):
     snapshots = records(text, "mem_service provider-resources:")
-    pattern = [0, 65536, 0, 0] if node == 0 else [0, 512, 0, 512, 0, 0]
+    pattern = [0, 65536, 0, 0] if node == 0 else [0, span, 0, span, 0, 0]
     require(len(snapshots) == len(pattern) * iterations, "missing provider resource snapshots")
     for row, size in zip(snapshots, pattern * iterations):
         live = int(size != 0)
@@ -175,7 +175,31 @@ def validate_unmapped_probes(text, node, iterations):
     return results
 
 
-def validate(node_a, node_b, iterations, seed, incarnation):
+def validate_policy(node_a, node_b, receipts):
+    duplicates = records(node_a, "uflow duplicate:")
+    decisions = records(node_b, "uflow policy:")
+    require(len(duplicates) == len(receipts) and len(decisions) == len(receipts) * 4,
+            "missing concurrent create or restarted planner")
+    require(len({int(row["pid"]) for row in decisions if int(row["pid"]) > 0}) == len(decisions),
+            "planner did not restart")
+    exports = "\n".join(line for line in node_a.splitlines()
+                        if line.startswith("obmm-worker generation=") and " phase=published " in line)
+    published = records(exports, "obmm-worker")
+    require(len(published) == len(receipts) * 4, "unexpected physical allocation count")
+    for i, allocation in enumerate(receipts):
+        key, generation = allocation["key"], allocation["generation"]
+        require(duplicates[i] == dict(key=key, generation=generation) and
+                sum(r["generation"] == generation for r in published) == 1,
+                "duplicate allocation or wrong generation")
+        for view, row in zip("aabb", decisions[4*i:4*i+4]):
+            require(row["key"] == key + "/" + view and row["generation"] == generation and
+                    int(row["version"]) == int(allocation["version"]) + 1,
+                    "planner observed another publication")
+
+
+def validate(node_a, node_b, iterations, seed, incarnation, policy=False):
+    span = 32768 if policy else 512
+    offsets = (0, 32768) if policy else (128, 4224)
     require(1 <= iterations <= 100 and incarnation > 0 and 0 <= seed < (1 << 64) - 1,
             "unsupported reference guest configuration")
     results = []
@@ -224,10 +248,12 @@ def validate(node_a, node_b, iterations, seed, incarnation):
                 require(int(snapshot[field]) == 0, f"service resources not drained: {field}")
         require(f"status=ok node={node} role={'provider' if node == 0 else 'consumer'} backend=obmm" in text,
                 "missing guest completion")
-        validate_resources(text, node, iterations)
+        validate_resources(text, node, iterations, span)
         all_ops.append(ops)
 
     receipts = records(node_a, "mem_service reference-allocation:")
+    if policy:
+        validate_policy(node_a, node_b, receipts)
     published = [row for row in records(node_a, "mem_service object-session:") if "reference_hex" in row]
     require(len(receipts) == iterations and len(published) == 2 * iterations, "missing publication identities")
     reader_faults = [row for row in records(node_b, "mem_service object-session:") if "cpu_fault_probe" in row]
@@ -258,33 +284,33 @@ def validate(node_a, node_b, iterations, seed, incarnation):
         bounds = [row for row in reader if row["action"] == "read" and row["status"] == "capacity_exceeded"]
         require(len(bounds) == 2 and all(row.get("note") == "out_of_bounds" for row in bounds),
                 "reader bounds rejection unproven")
-        for view_index, (view, offset) in enumerate((("a", 128), ("b", 4224))):
+        for view_index, (view, offset) in enumerate(zip("ab", offsets)):
             publication = published[(round_index - 1) * 2 + view_index]
             require(publication["reference_key"] == key + "/" + view, "wrong logical publication")
             ref = decode_reference(publication["reference_hex"])
             expected_checksum = checksum(bytes((seed + round_index - 1 + view_index + i) & 255
-                                               for i in range(512)))
+                                               for i in range(span)))
             expected = dict(magic=0x514f424d4d524546, layout=2, kind=5, state=2, flags=0,
                             owner=0, producer=0, version=int(receipt["version"]) + 1, offset=offset,
-                            length=512, checksum=expected_checksum, wire_bytes=256, access=1,
+                            length=span, checksum=expected_checksum, wire_bytes=256, access=1,
                             generation=generation, incarnation=incarnation, size=65536,
                             key=key, home="guest-node-0")
             require(all(ref[name] == value for name, value in expected.items()), "V2 identity or payload mismatch")
             require(int(reader_maps[view_index]["base"], 0) == base + offset and
-                    int(reader_maps[view_index]["len"]) == 512, "reader mapped a different address or range")
+                    int(reader_maps[view_index]["len"]) == span, "reader mapped a different address or range")
             for row in (visible[view_index], reads[view_index]):
-                require(int(row["offset"]) == 0 and int(row["len"]) == 512 and
+                require(int(row["offset"]) == 0 and int(row["len"]) == span and
                         int(row["checksum"], 0) == expected_checksum, "peer payload visibility/checksum mismatch")
             local = [row for row in writer if row["action"] in ("write", "read") and
                      row["status"] == "ok" and int(row["offset"]) == offset]
-            require(len(local) == 2 and all(int(row["len"]) == 512 and
+            require(len(local) == 2 and all(int(row["len"]) == span and
                     int(row["checksum"], 0) == expected_checksum for row in local),
                     "writer bytes/checksum mismatch")
             acquires = [row for row in all_ops[1] if row["action"] == "acquire_reference" and row["key"] == key + "/" + view]
             require(len(acquires) == 1 and int(acquires[0]["generation"]) == generation,
                     "reader acquired a different generation")
             results.append(dict(key=key + "/" + view, generation=generation, offset=offset,
-                                bytes=512, checksum=expected_checksum, address=base + offset))
+                                bytes=span, checksum=expected_checksum, address=base + offset))
     require(len(set(generations)) == iterations, "allocation generation reused across rounds")
     rejected = validate_reference_rejections(node_a, node_b, iterations, results)
     unmapped = validate_unmapped_probes(node_a, 0, iterations) + validate_unmapped_probes(node_b, 1, iterations)
@@ -389,6 +415,7 @@ def validate_qemu(text, views):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--uflow-policy", action="store_true")
     parser.add_argument("--node-a", type=Path, required=True)
     parser.add_argument("--node-b", type=Path, required=True)
     parser.add_argument("--qemu-b", type=Path, required=True)
@@ -398,7 +425,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        result = validate(args.node_a.read_text(), args.node_b.read_text(), args.iterations, args.seed, args.incarnation)
+        result = validate(args.node_a.read_text(), args.node_b.read_text(), args.iterations,
+                          args.seed, args.incarnation, args.uflow_policy)
+        if args.uflow_policy:
+            result.update(policy_queries=args.iterations * 4, concurrent_creates=args.iterations)
         qemu = args.qemu_b.read_text()
         result["reader_routes"] = validate_qemu(qemu, result["views"])
         result["qemu_b_sha256"] = hashlib.sha256(qemu.encode()).hexdigest()

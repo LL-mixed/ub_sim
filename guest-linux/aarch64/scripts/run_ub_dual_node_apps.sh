@@ -28,6 +28,7 @@ LINK_WAIT_SECS="${LINK_WAIT_SECS:-45}"
 QEMU_KEEP_ALIVE_ON_POWEROFF="${QEMU_KEEP_ALIVE_ON_POWEROFF:-0}"
 USE_QMP="${USE_QMP:-0}"
 UFLOW_GRANTS=0
+UFLOW_POLICY=0
 APP_SELECTION="${APP_SELECTION:-}"
 REMOTE_MEMORY_MODEL_MANIFEST="${REMOTE_MEMORY_MODEL_MANIFEST:-}"
 ASYNC_LOAD_MODEL="${ASYNC_LOAD_MODEL:-}"
@@ -191,6 +192,7 @@ Options:
                       tstore-on-read, or tload-on-write.
   --use-qmp          Start guests paused and resume them through QMP.
   --uflow-grants     Verify managed CPU reads and writes for mem_service_object_share.
+  --uflow-policy     Verify full-object publication and policy restart with mem_service_object_share.
   --use-prebuilt-qemu
                      Require the QEMU binary already built by the wrapper.
   --skip-guest-artifact-preparation
@@ -1137,6 +1139,10 @@ while [[ $# -gt 0 ]]; do
       LINGQU_SHMEM_PTO_FAULT_CASE="$2"
       shift 2
       ;;
+    --uflow-policy)
+      UFLOW_POLICY=1
+      shift
+      ;;
     --uflow-grants)
       UFLOW_GRANTS=1
       shift
@@ -1183,6 +1189,35 @@ SERIAL_DIR="$SERIAL_RUNTIME_DIR/serial"
 SERIAL_ENV_FILE="$OUT_DIR/dual_node_serial_env.${RUN_ID}.sh"
 
 apply_app_selection "$APP_SELECTION"
+if (( UFLOW_POLICY )); then
+  if [[ "$APP_SELECTION" != mem_service_object_share || "$UFLOW_GRANTS" != 0 ||
+        "$MEM_SERVICE_OBJECT_SHARE_FAULT" != none ]]; then
+    echo "--uflow-policy requires --app mem_service_object_share without faults or --uflow-grants" >&2
+    exit 2
+  fi
+  USE_QMP=1
+  MEM_SERVICE_OBJECT_SHARE_BACKEND=obmm
+  MEM_SERVICE_OBJECT_SHARE_ACCESS=cpu-reference
+  MEM_SERVICE_OBJECT_SHARE_SIZE=65536
+  MEM_SERVICE_OBJECT_SHARE_ITERATIONS=2
+  export UB_SIM_EXPERIMENTAL_FEATURES=gsva
+  export GSVA_MODE=arm_mmu GSVA_STRICT=1
+  APPEND_EXTRA+=" uflow_policy=1"
+  if (( ! SKIP_GUEST_ARTIFACT_PREPARATION )); then
+    policy_root="${UFLOW_ROOT:-${WORKSPACE_ROOT:h}/UFlow}"
+    if [[ -z "${UFLOW_POLICY_BIN:-}" && "$(uname -sm)" == "Linux aarch64" &&
+          -f "$policy_root/Cargo.toml" ]]; then
+      (cd "$policy_root" && cargo rustc --locked --release -p uf-ub-sim-agent \
+        --bin uf-policy --target-dir "$OUT_DIR/uflow" -- -C target-feature=+crt-static) || exit 1
+      UFLOW_POLICY_BIN="$OUT_DIR/uflow/release/uf-policy"
+    fi
+    if [[ ! -x "${UFLOW_POLICY_BIN:-}" ]]; then
+      echo "Provide a static AArch64 uf-policy via UFLOW_POLICY_BIN or set UFLOW_ROOT on Linux AArch64" >&2
+      exit 2
+    fi
+    export UFLOW_POLICY_BIN
+  fi
+fi
 if (( UFLOW_GRANTS )); then
   if [[ "$APP_SELECTION" != mem_service_object_share ||
         "$MEM_SERVICE_OBJECT_SHARE_ACCESS" != cpu ||
@@ -4214,7 +4249,12 @@ run_iteration() {
         --qemu-b "$nodeb_qemu_log" --seed "$MEM_SERVICE_OBJECT_SHARE_SEED" \
         --output "${nodea_guest_log:h}/managed-retired-validation.json" || return 1
     elif [[ "$MEM_SERVICE_OBJECT_SHARE_ACCESS" == "cpu-reference" ]]; then
+      local -a policy_args=()
+      if (( UFLOW_POLICY )); then
+        policy_args+=(--uflow-policy)
+      fi
       python3 "${SCRIPT_DIR}/validate_mem_service_reference_guest.py" \
+        "${policy_args[@]}" \
         --node-a "$nodea_guest_log" --node-b "$nodeb_guest_log" \
         --qemu-b "$nodeb_qemu_log" \
         --iterations "$MEM_SERVICE_OBJECT_SHARE_ITERATIONS" \

@@ -143,6 +143,26 @@ def qemu_fixture(iterations=1):
 
 
 class ReferenceGuestTests(unittest.TestCase):
+    def test_policy_requires_the_memory_service_app(self):
+        run = subprocess.run([str(SCRIPTS / "run_ub_dual_node_apps.sh"),
+                              "--app", "chat", "--uflow-policy"], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("--uflow-policy requires", run.stderr)
+
+    def test_policy_requires_unique_restarts_and_one_physical_create(self):
+        receipts = [dict(key="obj-ref-1", generation="1", version="1")]
+        a = "uflow duplicate: key=obj-ref-1 generation=1\n" + "".join(
+            f"obmm-worker generation={g} phase=published segment={g} export={g}\n"
+            for g in range(1, 5))
+        b = "".join(f"uflow policy: pid={p} key=obj-ref-1/{v} generation=1 version=2\n"
+                    for p, v in enumerate("aabb", 1))
+        validator.validate_policy(a, b, receipts)
+        for owner, reader in [(a + a.splitlines()[-1], b), (a, b.replace("pid=2", "pid=1")),
+                              (a, b.replace("version=2", "version=3")),
+                              (a.replace("generation=1", "generation=2", 1), b)]:
+            with self.assertRaises(ValueError):
+                validator.validate_policy(owner, reader, receipts)
+
     def test_completion_barrier_is_retired_after_check_barrier(self):
         writer = validator.expected_operations(0, "obj-ref-1")
         reader = validator.expected_operations(1, "obj-ref-1")
@@ -188,7 +208,8 @@ class ReferenceGuestTests(unittest.TestCase):
             "mem_service_reference_reader_prepare() (", 1)[1].split(
             "\nmem_service_object_share_reference()", 1)[0]
         old_hex, new_hex = "a" * 512, "b" * 512
-        mock = '''reference_cli() {
+        mock = '''has_flag() { return 1; }
+        reference_cli() {
           command="$1"; shift; action=""; key=""; reference=""
           while [ "$#" -gt 0 ]; do
             case "$1" in --action) action="$2" ;; --key) key="$2" ;;
@@ -247,7 +268,8 @@ class ReferenceGuestTests(unittest.TestCase):
             helper = helper.replace("/bin/linqu_mem_service", "reference_cli").replace(
                 "/bin/busybox ", "").replace("/proc/uptime", str(root / "uptime")).replace(
                 "/tmp/reference-", str(root / "reference-"))
-            mock = '''reference_cli() {
+            mock = '''has_flag() { return 1; }
+            reference_cli() {
               case "$1" in
                 provider-directory-status) echo provider_directory_ready=1 ;;
                 object-session)

@@ -369,6 +369,9 @@ current_initramfs_signature() {
   write_signature_line "ssd_gsva_test_src" "$SSD_GSVA_TEST_SRC"
   write_signature_line "mem_service_cli_src" "$MEM_SERVICE_CLI_SRC"
   write_signature_line "uflow_grant_src" "$ROOT_DIR/common/uflow_grant.c"
+  if [[ -n "${UFLOW_POLICY_BIN:-}" ]]; then
+    write_signature_line "uflow_policy" "$UFLOW_POLICY_BIN"
+  fi
   write_signature_line "virtio_console" "$OUT_DIR/modules/virtio_console.ko"
   write_signature_line "llm_infer_app_src" "$LLM_INFER_APP_SRC"
   write_signature_line "serving_control_app_src" "$SERVING_CONTROL_APP_SRC"
@@ -900,6 +903,9 @@ cp "$SSD_TEST_BIN" "$INITRAMFS_DIR/bin/ssd_test"
 cp "$NPU_GSVA_TEST_BIN" "$INITRAMFS_DIR/bin/npu_gsva_test"
 cp "$SSD_GSVA_TEST_BIN" "$INITRAMFS_DIR/bin/ssd_gsva_test"
 cp "$MEM_SERVICE_CLI_BIN" "$INITRAMFS_DIR/bin/linqu_mem_service"
+if [[ -n "${UFLOW_POLICY_BIN:-}" ]]; then
+  install -m 755 "$UFLOW_POLICY_BIN" "$INITRAMFS_DIR/bin/uf-policy"
+fi
 cp "$MEM_SERVICE_OBMM_PROVIDER_CONFORMANCE_BIN" "$INITRAMFS_DIR/bin/linqu_mem_service_obmm_provider_conformance"
 cp "$MEM_SERVICE_OBMM_WORKER_BIN" "$INITRAMFS_DIR/bin/linqu_mem_service_provider_obmm"
 cp "$MEM_SERVICE_QWEN3_CLI_BIN" "$INITRAMFS_DIR/bin/linqu_mem_service_qwen3"

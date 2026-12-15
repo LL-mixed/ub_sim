@@ -1200,6 +1200,10 @@ mem_service_reference_iterations_valid() {
 mem_service_object_share_reference_ops() (
   node="$1"; size="$2"; round="$3"; seed="$4"; generation="$5"; version="$6"
   key="obj-ref-$round"
+  first=128; second=4224; span=512
+  if has_flag "uflow_policy=1"; then
+    first=0; second=32768; span=32768
+  fi
   ready="ref-ready-$round"
   done="ref-done-$round"
   if [ "$node" = "0" ]; then
@@ -1209,12 +1213,12 @@ mem_service_object_share_reference_ops() (
     echo "op=stats"
     echo "op=map key=$key flags=readwrite"
     echo "op=stats"
-    echo "op=write key=$key offset=128 len=512 seed=$seed"
-    echo "op=write key=$key offset=4224 len=512 seed=$((seed + 1))"
-    echo "op=read key=$key offset=128 len=512 seed=$seed"
-    echo "op=read key=$key offset=4224 len=512 seed=$((seed + 1))"
-    echo "op=publish_reference key=$key/a idempotency_key=ref-stage-a-$round offset=128 len=512 kind=5 owner=0 producer=0"
-    echo "op=publish_reference key=$key/b idempotency_key=ref-stage-b-$round offset=4224 len=512 kind=5 owner=0 producer=0"
+    echo "op=write key=$key offset=$first len=$span seed=$seed"
+    echo "op=write key=$key offset=$second len=$span seed=$((seed + 1))"
+    echo "op=read key=$key offset=$first len=$span seed=$seed"
+    echo "op=read key=$key offset=$second len=$span seed=$((seed + 1))"
+    echo "op=publish_reference key=$key/a idempotency_key=ref-stage-a-$round offset=$first len=$span kind=5 owner=0 producer=0"
+    echo "op=publish_reference key=$key/b idempotency_key=ref-stage-b-$round offset=$second len=$span kind=5 owner=0 producer=0"
     echo "op=write key=$key offset=128 len=1 seed=99 expect_status=unsupported"
     echo "op=unmap key=$key probe_unmapped=1"
     echo "op=stats"
@@ -1235,10 +1239,10 @@ mem_service_object_share_reference_ops() (
       echo "op=acquire_reference key=$key/$view idempotency_key=ref-reader-$round-$view"
       echo "op=map_reference key=$key"
       echo "op=stats"
-      echo "op=wait_visible key=$key offset=0 len=512 seed=$seed"
-      echo "op=read key=$key offset=0 len=512 seed=$seed"
+      echo "op=wait_visible key=$key offset=0 len=$span seed=$seed"
+      echo "op=read key=$key offset=0 len=$span seed=$seed"
       echo "op=probe_readonly key=$key"
-      echo "op=read key=$key offset=512 len=1 seed=$seed expect_status=capacity_exceeded"
+      echo "op=read key=$key offset=$span len=1 seed=$seed expect_status=capacity_exceeded"
       echo "op=unmap key=$key probe_unmapped=1"
       echo "op=stats"
       echo "op=release key=$key idempotency_key=ref-reader-release-$round-$view"
@@ -1269,9 +1273,15 @@ mem_service_reference_reader_prepare() (
   done
   for view in a b; do
     receipt="/tmp/reference-capture-$round-$view.receipt"
-    /bin/linqu_mem_service reference-transition --connect "$connect" \
-      --action resolve --key "obj-ref-$round/$view" --timeout-ms 30000 \
-      --max-attempts 1 >"$receipt" || { cat "$receipt"; exit 1; }
+    if has_flag "uflow_policy=1"; then
+      /bin/uf-policy plan-read "$connect" "obj-ref-$round/$view" >"$receipt" || exit 1
+      /bin/uf-policy plan-read "$connect" "obj-ref-$round/$view" >"$receipt.restart" || exit 1
+      /bin/busybox cmp "$receipt" "$receipt.restart" || exit 1
+    else
+      /bin/linqu_mem_service reference-transition --connect "$connect" \
+        --action resolve --key "obj-ref-$round/$view" --timeout-ms 30000 \
+        --max-attempts 1 >"$receipt" || { cat "$receipt"; exit 1; }
+    fi
     hex="$(/bin/busybox sed -n 's/^reference_hex=//p' "$receipt")"
     [ "${#hex}" = 512 ] || exit 1
     case "$hex" in *[!0-9a-f]*) exit 1 ;; esac
@@ -1339,9 +1349,19 @@ mem_service_object_share_reference() (
     generation=0; version=0
     if [ "$node" = "0" ]; then
       receipt="/tmp/reference-allocation-$round.receipt"
-      /bin/linqu_mem_service allocate-object --connect "$connect" \
+      set -- allocate-object --connect "$connect" \
         --key "obj-ref-$round" --idempotency-key "ref-allocation-$round" \
-        --session-id client-0 --size-bytes "$size" --capabilities 1 >"$receipt" || exit 1
+        --session-id client-0 --size-bytes "$size" --capabilities 1
+      if has_flag "uflow_policy=1"; then
+        /bin/linqu_mem_service "$@" >"$receipt.peer" &
+        peer=$!
+        /bin/linqu_mem_service "$@" >"$receipt" || exit 1
+        wait "$peer" || { cat "$receipt.peer"; exit 1; }
+        peer_generation="$(/bin/busybox sed -n 's/^generation=//p' "$receipt.peer")"
+        echo "uflow duplicate: key=obj-ref-$round generation=$peer_generation"
+      else
+        /bin/linqu_mem_service "$@" >"$receipt" || exit 1
+      fi
       generation="$(/bin/busybox sed -n 's/^generation=//p' "$receipt")" || exit 1
       version="$(/bin/busybox sed -n 's/^version=//p' "$receipt")" || exit 1
       for value in "$generation" "$version"; do
