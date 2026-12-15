@@ -468,7 +468,7 @@ pool-agent    4cc821aac9bf5fa021f51fa52fb4805b5c1d913726f258d6a04aa4bf442df307</
 <li><div class="phase">P1</div><div><h4>统一对象身份与发布　<span class="tag">双 Guest 通过</span></h4>
 <p>先让两个无 NPU 的 DDR 客户端走同一权威目录。A 写入并发布 64 KiB，B 解析、读取、验 checksum 并释放，A 退役。重启 UFlow 策略进程后重新查询已发布版本。</p>
 <p><b>验收</b>　同幂等键并发创建只产生一份物理分配。旧引用被拒绝，正常退出后 allocation、holder、mapping 与预算对账归零。</p></div></li>
-<li><div class="phase">P2</div><div><h4>统一共享池预算与范围租约</h4>
+<li><div class="phase">P2</div><div><h4>统一共享池预算与范围租约　<span class="tag">核心与 Guest 夹具通过</span></h4>
 <p>引入两种 allocation 模式，迁移范围判冲、版本、失效和 Unknown 责任。复用 UFlow 区间用例与 mem_service mapping-owner 测试。</p>
 <p><b>验收</b>　多读和不相交写可准入，冲突写、越权、跨版本读、旧回执及绕过范围授权的整对象操作被拒绝。未知结果继续占用相应预算。</p></div></li>
 <li><div class="phase">P3</div><div><h4>统一传输意图、原生回执与恢复</h4>
@@ -489,6 +489,10 @@ pool-agent    4cc821aac9bf5fa021f51fa52fb4805b5c1d913726f258d6a04aa4bf442df307</
 <p>在 Linux AArch64 上将两个项目并排检出，启动器会构建静态策略程序。其他布局可在配置文件中指定 <code>UFLOW_ROOT</code> 或 <code>UFLOW_POLICY_BIN</code>。</p>
 <pre>cd guest-linux/aarch64
 ./scripts/run_ub_dual_node_apps.sh --app mem_service_object_share --uflow-policy</pre></div>
+<div class="callout"><h4>P2 · 一张分配表承载两种模式</h4>
+<p>独立候选 <code>mem_service 3c298ce</code>，主仓库 <code>d0e73795</code>。同一 allocation 固定整对象或范围模式。两个 Guest 均运行编入候选核心的 <code>range-lease --self-test</code>，随后完整重跑 P1。两个重叠读、两段相邻写可准入。冲突写、越界、跨版本、旧端点、回执重放及整对象绕过均拒绝。未知写在隔离期间保留预算，确认物理撤销后原内容不可读，回收确认后 256 KiB 预算归零。</p>
+<p>两端各自执行范围测试，跨 Guest 数据仍走 P1 整对象协议。当前每个分配最多记录 32 个连续版本区间。旧持久化格式拒绝保存含范围义务的表。主机通过范围、映射、引用和 provider 专项及 host-artifact-smoke。独立仓库分组运行 667 项，包含 52 项环境跳过。重跑使用 Python 3.12、OpenSSL 3、支持扩展属性的临时目录，安装与打包单独串行执行。</p>
+<p>候选验证在私有配置中指定 <code>MEM_SERVICE_ROOT</code> 和独立 <code>UFLOW_CANDIDATE_LOCK</code>，再使用 P1 命令。构建检查版本、提交和工作区状态，禁止用候选锁覆盖正式子模块。</p></div>
 <h3>CLI 与回归入口</h3>
 <div class="two">
 <div class="box"><h4>已有验证入口</h4><p>现有命令可作为后续远程回归的起点。QEMU 构建统一使用项目 wrapper。</p>
