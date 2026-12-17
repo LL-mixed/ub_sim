@@ -1,6 +1,6 @@
 # Qwen3 Simpler Build Output 验证指南
 
-本文说明如何使用本仓库打包的 `build_output/Qwen*` programs，在 simpler 卡上验证 Qwen3 生成路径。它面向 PR reviewer：验证者只需要 `ub_sim` 仓、可用的模型目录和 simpler/Ascend 运行环境，不需要额外 checkout 或配置 `pypto-lib` 的 build_output 目录。
+本文说明如何在 simpler 卡上验证 Qwen3 生成路径。验证需要模型目录、simpler/Ascend 运行环境和编译好的 Qwen3 程序。新克隆默认不包含这些程序，可按下文恢复示例或使用自己的编译结果。
 
 ## 适用范围
 
@@ -39,9 +39,23 @@ cd /path/to/ub_sim
 git submodule update --init vendor/simpler vendor/pto-isa
 ```
 
-下文所有 `--build-output` 都使用相对于仓库根目录的 `build_output/Qwen*` 路径。
+## 准备示例程序
 
-## 仓内 Build Output
+已有编译结果时，直接将下文的 `--build-output` 替换为对应目录。要复现原有示例，在仓库根目录执行一次以下命令，从历史提交中提取两个模型的程序。若本地已有同名文件，`tar -k` 会保留它们并报错。
+
+```bash
+git archive 909c64ec28ed8a4eae8afa70182430c4b4a4ddc9 -- build_output/ | tar -xk
+```
+
+浅克隆若缺少该提交，先执行以下命令，再重新提取。
+
+```bash
+git fetch --no-recurse-submodules --depth=1 origin 909c64ec28ed8a4eae8afa70182430c4b4a4ddc9
+```
+
+提取结果位于 Git 忽略的 `build_output/` 下，使用完可删除对应的示例目录。下文路径均相对于仓库根目录。
+
+### 示例目录
 
 Qwen3-0.6B L3:
 
@@ -83,7 +97,7 @@ L2 模式必须传齐四个 program。L3 模式必须只传一个 `Qwen3GenChunk
 /tmp/simpler-qwen3-<runtime>-<platform>-runtime-artifacts/simpler_runtime_manifest.json
 ```
 
-当前仓内 Qwen3 build output 已验证的 runtime 是 `tensormap_and_ringbuffer`，因此 `a2a3` 平台下的典型路径是:
+上述示例程序使用 `tensormap_and_ringbuffer`，在 `a2a3` 平台上通常使用以下路径。
 
 ```text
 /tmp/simpler-qwen3-tensormap-and-ringbuffer-a2a3-runtime-artifacts/simpler_runtime_manifest.json

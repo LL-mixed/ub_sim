@@ -1,5 +1,14 @@
 target/
 out/
+/build_output/
+/logs/
+*.o
+*.so
+*.so.*
+*.a
+*.dylib
+*.ko
+*.pyc
 projects/
 .venv/
 /a.out
@@ -19,5 +28,6 @@ guest-linux/aarch64/apps/llm_infer/libw5_pypto_rank.so
 guest-linux/aarch64/apps/obmm_test/linqu_obmm_test
 guest-linux/aarch64/apps/pretraining_client/linqu_pretraining_client
 guest-linux/aarch64/apps/serving_control/linqu_w5_serving_control
+guest-linux/aarch64/libs/obmm_queue/obmm_queue_test
 guest-linux/aarch64/tests/__pycache__/
 guest-linux/aarch64/scripts/__pycache__/

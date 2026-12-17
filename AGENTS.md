@@ -9,6 +9,16 @@ tools, including `ub-smi`, along with their build rules and behavioral tests.
 Guest packaging and deployment tests live in `guest-linux/aarch64/`.
 Initialize the pinned tools with `git submodule update --init -- ub_misc`.
 
+In the root `.gitmodules`, use `../<repository>.git` for sibling repositories
+under `LL-mixed` so Git inherits the parent remote's host and protocol.
+Use absolute HTTPS URLs for third-party submodules. After a URL change, run
+`git submodule sync -- <changed-paths>` in existing checkouts.
+
+Keep `build_output/`, compiled objects, libraries and host executables out
+of Git. Document how to obtain any required artifacts in the relevant
+validation guide. Check both rules with
+`python3 -m unittest guest-linux/aarch64/tests/test_repository_layout.py`.
+
 ## Local macOS Development Environment
 
 - The Homebrew AArch64 cross compiler is `aarch64-linux-gnu-gcc`.

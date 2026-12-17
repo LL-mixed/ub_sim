@@ -50,10 +50,7 @@ class MemServiceDownstreamContractTests(unittest.TestCase):
         gitmodules = GITMODULES.read_text()
         self.assertIn('[submodule "mem_service"]', gitmodules)
         self.assertIn("path = mem_service", gitmodules)
-        self.assertIn(
-            "url = https://github.com/LL-mixed/mem_service",
-            gitmodules,
-        )
+        self.assertIn("url = ../mem_service.git", gitmodules)
 
         lock_revision = next(
             line.split("=", 1)[1]
