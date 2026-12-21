@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #include "w5_managed_model_guest.h"
 #include "lingqu_shmem_pto.h"
 #include <errno.h>

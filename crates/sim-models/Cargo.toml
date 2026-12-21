@@ -2,7 +2,7 @@
 name = "sim-models"
 edition.workspace = true
 version.workspace = true
-license.workspace = true
+license-file.workspace = true
 authors.workspace = true
 
 [dependencies]

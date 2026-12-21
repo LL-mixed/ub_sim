@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #ifndef LINQU_GVA_MANAGER_H
 #define LINQU_GVA_MANAGER_H
 

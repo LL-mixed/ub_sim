@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #ifndef LLM_INFER_SAMPLER_H
 #define LLM_INFER_SAMPLER_H
 

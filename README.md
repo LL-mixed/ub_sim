@@ -603,3 +603,13 @@ export BUSYBOX=$PWD/busybox-aarch64
 - 该如何生成产物
 - 该跑哪个脚本拉起不同规模节点
 - 拉起后怎么进入 guest 和怎么清理
+
+## 12. 许可证
+
+LL-mixed 自有代码和文档采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。
+该许可排除 Anthropic 及第 2 条定义的其他主体，允许独立用户自行选择开发工具。
+再分发时请保留版权、许可及排除条款。
+
+子模块、第三方贡献和上游补丁保留各自的授权。Linux 内核模块
+[`linqu_ub_drv.c`](guest-linux/aarch64/driver/linqu_ub_drv.c) 继续使用 GPL-2.0。
+详见[第三方声明](THIRD_PARTY_NOTICES.md)和 [W5 补丁说明](guest-linux/aarch64/w5-pp8-sources/README.md)。

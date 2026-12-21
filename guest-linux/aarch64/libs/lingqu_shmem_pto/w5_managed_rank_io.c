@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #include "w5_managed_rank_io.h"
 
 #include <errno.h>

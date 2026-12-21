@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /* Exercise the production endpoint with local queue/MMIO and clock fixtures. */
 #define clock_gettime fixture_clock_gettime
 #define nanosleep fixture_nanosleep

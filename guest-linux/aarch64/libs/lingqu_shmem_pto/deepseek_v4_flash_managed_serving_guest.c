@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #include "deepseek_v4_flash_managed_serving_guest.h"
 
 #include "components/mem_service/mem_service_object_contract.h"

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #include "../apps/lingqu_shmem_pto_direct/lingqu_shmem_pto_managed.c"
 
 #include <assert.h>

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #define _POSIX_C_SOURCE 200809L
 #include "w5_pypto_rank.h"
 

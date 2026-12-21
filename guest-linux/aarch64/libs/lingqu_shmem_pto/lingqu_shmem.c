@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #define _GNU_SOURCE
 #include "lingqu_shmem_sim.h"
 #include "lingqu_shmem_pto.h"

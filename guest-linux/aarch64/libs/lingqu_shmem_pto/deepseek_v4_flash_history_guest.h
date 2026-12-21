@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #ifndef DEEPSEEK_V4_FLASH_HISTORY_GUEST_H
 #define DEEPSEEK_V4_FLASH_HISTORY_GUEST_H
 

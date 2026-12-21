@@ -1,4 +1,5 @@
 import configparser
+import json
 from pathlib import Path
 import subprocess
 import unittest
@@ -21,6 +22,31 @@ def git(*args):
 
 
 class RepositoryLayoutTests(unittest.TestCase):
+    def test_workspace_license(self):
+        license_file = ROOT / "LICENSE"
+        self.assertIn("SPDX-License-Identifier: LicenseRef-MITNC-1.0", license_file.read_text())
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
+            cwd=ROOT, text=True,
+        ))
+        self.assertTrue(metadata["packages"])
+        for package in metadata["packages"]:
+            with self.subTest(package=package["name"]):
+                self.assertIsNone(package["license"])
+                manifest = Path(package["manifest_path"])
+                self.assertEqual((manifest.parent / package["license_file"]).resolve(), license_file)
+
+    def test_guest_license_boundaries(self):
+        guest = ROOT / "guest-linux/aarch64"
+        for relative in ("common/obmm_common.h", "libs/obmm_async/obmm_async.c",
+                         "components/llm_infer/llm_sampler.c"):
+            with self.subTest(path=relative):
+                header = (guest / relative).read_text().splitlines()[0]
+                self.assertIn("SPDX-License-Identifier: LicenseRef-MITNC-1.0", header)
+        driver = (guest / "driver/linqu_ub_drv.c").read_text()
+        self.assertTrue(driver.startswith("// SPDX-License-Identifier: GPL-2.0\n"))
+        self.assertIn('MODULE_LICENSE("GPL")', driver)
+
     def test_submodule_urls(self):
         config = configparser.ConfigParser(interpolation=None)
         config.read(ROOT / ".gitmodules")

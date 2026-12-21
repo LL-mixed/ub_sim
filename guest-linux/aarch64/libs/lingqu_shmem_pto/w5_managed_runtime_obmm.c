@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #include "w5_managed_runtime_guest.h"
 
 #include "components/mem_service/providers/mem_service_provider_obmm.h"

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #include "lingqu_shmem_mem_service_backend.h"
 #include "lingqu_shmem_pto_guest.h"
 

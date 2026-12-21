@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #define _GNU_SOURCE
 #include "lingqu_shmem_pto_endpoint.h"
 #include "../../../kernel_ub/include/uapi/ub/sim_pto_queue.h"

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * OBMM imported-PA stress tool for SIM_DEC data-path performance validation.
  *

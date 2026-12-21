@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /* Production managed adapter with provider/ioctl boundaries replaced. */
 #define LINGQU_SHMEM_MANAGED_MAPPING
 #include "../libs/lingqu_shmem_pto/lingqu_shmem_mem_service_obmm.c"

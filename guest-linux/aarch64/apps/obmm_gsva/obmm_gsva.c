@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 
 #define _GNU_SOURCE
 #include "obmm_common.h"

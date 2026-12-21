@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * OBMM pool helper functions -- extracted from the UB OBMM pool app.
  *

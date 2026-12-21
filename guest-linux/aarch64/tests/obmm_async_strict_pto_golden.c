@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #define ioctl test_ioctl
 #include "libs/obmm_async/obmm_async.c"
 #undef ioctl

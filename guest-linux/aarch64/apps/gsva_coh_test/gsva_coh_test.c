@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * gsva_coh_test -- test GSVA coherence via OBMM kernel interface.
  *

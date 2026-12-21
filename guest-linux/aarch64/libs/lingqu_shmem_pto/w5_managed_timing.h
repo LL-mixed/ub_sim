@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #ifndef W5_MANAGED_TIMING_H
 #define W5_MANAGED_TIMING_H
 

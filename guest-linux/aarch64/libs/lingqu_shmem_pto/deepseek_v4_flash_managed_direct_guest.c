@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #include "deepseek_v4_flash_managed_direct_guest.h"
 
 #include <errno.h>

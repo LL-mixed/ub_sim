@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #ifndef LIB_OBMM_ASYNC_H
 #define LIB_OBMM_ASYNC_H
 

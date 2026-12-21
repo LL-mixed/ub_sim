@@ -2,7 +2,7 @@
 name = "w5-qwen38-stage"
 edition.workspace = true
 version.workspace = true
-license.workspace = true
+license-file.workspace = true
 authors.workspace = true
 
 [lib]

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #include "qwen3_managed_serving_guest.h"
 
 #include "components/mem_service/mem_service_object_contract.h"

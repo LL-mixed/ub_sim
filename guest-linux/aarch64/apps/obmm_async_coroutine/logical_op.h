@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #ifndef OBMM_ASYNC_LOGICAL_OP_H
 #define OBMM_ASYNC_LOGICAL_OP_H
 

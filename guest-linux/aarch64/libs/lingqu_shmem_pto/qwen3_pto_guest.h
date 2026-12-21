@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #ifndef QWEN3_PTO_GUEST_H
 #define QWEN3_PTO_GUEST_H
 #include "lingqu_shmem_mem_service.h"

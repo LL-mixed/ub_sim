@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #include "lingqu_shmem_pto_managed.h"
 #include "lingqu_shmem_pto_cpu_probe.h"
 #include "lingqu_shmem_mem_service.h"

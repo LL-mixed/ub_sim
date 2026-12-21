@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0
  * Unit fixture for the actual driver helper, with synthetic PTE boundaries.
  * This fixture does not execute a kernel or establish guest runtime evidence.
  */

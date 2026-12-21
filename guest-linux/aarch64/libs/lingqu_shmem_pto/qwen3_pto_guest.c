@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #include "qwen3_pto_guest.h"
 #include "lingqu_shmem_pto.h"
 #include "lingqu_shmem_sim.h"

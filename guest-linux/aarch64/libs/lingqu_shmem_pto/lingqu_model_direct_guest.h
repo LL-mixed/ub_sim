@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #ifndef LINGQU_MODEL_DIRECT_GUEST_H
 #define LINGQU_MODEL_DIRECT_GUEST_H
 

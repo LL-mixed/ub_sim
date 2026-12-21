@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #ifndef LINGQU_SHMEM_PTO_H
 #define LINGQU_SHMEM_PTO_H
 

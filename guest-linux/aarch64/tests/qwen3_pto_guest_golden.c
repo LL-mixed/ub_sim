@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /* Reuse the checked fake Memory Service provider, retaining the real lease,
  * memref and dispatch-wire implementations. Only physical/MMIO calls are fake. */
 #define main memory_service_base_test

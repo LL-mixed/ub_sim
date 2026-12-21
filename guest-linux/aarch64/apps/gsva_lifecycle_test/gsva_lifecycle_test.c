@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * gsva_lifecycle_test -- test GSVA segment lifecycle via OBMM kernel interface.
  *

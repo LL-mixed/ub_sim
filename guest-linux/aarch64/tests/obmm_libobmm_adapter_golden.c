@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * Byte-equivalence harness for the obmm_common.h -> libobmm adapter layer.
  * Compiled with -Wl,--wrap=ioctl,--wrap=open so both the legacy raw-ioctl

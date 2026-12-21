@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /* Exercise the production backend release callback without a device. */
 #include <errno.h>
 #include <stdio.h>

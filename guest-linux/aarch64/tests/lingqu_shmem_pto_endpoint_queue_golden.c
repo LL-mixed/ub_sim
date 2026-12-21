@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /* Production queue logic with local MMIO pages; no guest or model is started. */
 #include "../libs/lingqu_shmem_pto/lingqu_shmem_pto_endpoint.c"
 #include <assert.h>

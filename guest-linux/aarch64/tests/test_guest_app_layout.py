@@ -1685,8 +1685,15 @@ def test_ssd_gsva_test_has_independent_app_build():
     assert "LINGQU_MEM_SERVICE_UB_SSD_GSVA" in app_source
 
 
-def test_mem_service_has_component_and_cli_entrypoints():
+class MemoryServiceLayoutTests(unittest.TestCase):
+    def test_mem_service_has_component_and_cli_entrypoints(self):
+        _check_mem_service_component_and_cli_entrypoints()
+
+
+def _check_mem_service_component_and_cli_entrypoints():
     build_script = (ROOT / "scripts" / "build_initramfs.sh").read_text()
+    # Inspect the complete compiler command, including shell continuations.
+    commands = build_script.replace("\\" + "\n", "").splitlines()
     run_app = (ROOT / "initramfs" / "run_app").read_text()
     components_readme = (ROOT / "components" / "README.md").read_text()
     component_dir = MEM_SERVICE_ROOT / "components" / "mem_service"
@@ -1760,7 +1767,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert 'MEM_SERVICE_QWEN3_CLI_BIN="$OUT_DIR/linqu_mem_service_qwen3"' in build_script
     llm_infer_link = next(
         line
-        for line in build_script.splitlines()
+        for line in commands
         if line.endswith('-o "$LLM_INFER_APP_BIN"')
     )
     for source in (
@@ -1776,7 +1783,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "${=LIBOBMM_CFLAGS} ${=LIBOBMM_SRCS}" in llm_infer_link
     mem_service_cli_link = next(
         line
-        for line in build_script.splitlines()
+        for line in commands
         if line.endswith('-o "$MEM_SERVICE_CLI_BIN"')
     )
     for source in (
@@ -1803,7 +1810,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "-DMEM_SERVICE_ENABLE_QWEN3_INSPECT" in build_script
     mem_service_qwen3_link = next(
         line
-        for line in build_script.splitlines()
+        for line in commands
         if line.endswith('-o "$MEM_SERVICE_QWEN3_CLI_BIN"')
     )
     for source in (
@@ -2070,7 +2077,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "^admin_output_format=text-kv$$" in app_makefile
     assert "^admin_metric_prefix=lingqu_mem_service_$$" in app_makefile
     assert "^upgrade_rollback_policy=share/lingqu/mem_service/upgrade-rollback-policy.txt$$" in app_makefile
-    assert "^package_manifest_checksum=0xfaf773b5$$" in app_makefile
+    assert "^package_manifest_checksum=0x56ce14ff$$" in app_makefile
     assert "./linqu_mem_service_host retention-fixtures" in app_makefile
     assert "./linqu_mem_service_host checkpoint-retention-fixtures" in app_makefile
     assert "./linqu_mem_service_host payload-gc-fixtures" in app_makefile
@@ -2107,7 +2114,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
         in app_makefile
     )
     assert "^package_gate=package-fixtures$$" in app_makefile
-    assert "^upgrade_rollback_policy_checksum=0x13450492$$" in app_makefile
+    assert "^upgrade_rollback_policy_checksum=0xce91acee$$" in app_makefile
     assert "^upgrade_rollback_runtime_gate=upgrade-rollback-runtime-fixtures$$" in app_makefile
     assert "^compat_runtime_gate=compat-runtime-fixtures$$" in app_makefile
     assert "^serving_fail_closed_matrix=certified$$" in app_makefile
@@ -2159,11 +2166,11 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "^client_abi_version=1$$" in app_makefile
     assert "^client_record_abi_size=808$$" in app_makefile
     assert "^compat_matrix=share/lingqu/mem_service/compat-matrix.txt$$" in app_makefile
-    assert "^compat_matrix_checksum=0x20e8427f$$" in app_makefile
+    assert "^compat_matrix_checksum=0xa2c4edd5$$" in app_makefile
     assert "^compat_baseline=share/lingqu/mem_service/compat-baseline-v1.txt$$" in app_makefile
-    assert "^compat_baseline_checksum=0x2e21b1d6$$" in app_makefile
+    assert "^compat_baseline_checksum=0xfb984e26$$" in app_makefile
     assert "^compat_old_new_matrix=share/lingqu/mem_service/compat-old-new-matrix.txt$$" in app_makefile
-    assert "^compat_old_new_matrix_checksum=0x8e3cee6e$$" in app_makefile
+    assert "^compat_old_new_matrix_checksum=0x6ccb6ea3$$" in app_makefile
     assert "^host_daemon_binary=libexec/lingqu/mem_service/linqu_mem_service_host$$" in app_makefile
     assert "^host_daemon_artifact_smoke=host-artifact-smoke$$" in app_makefile
     assert "^host_deployment_manifest=share/lingqu/mem_service/deploy/linqu_mem_service.host.service$$" in app_makefile
@@ -2289,11 +2296,11 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "collector_metric_value_at_least" in app_source
     assert "run_deployment_fixture_check" in app_source
     assert "MEM_SERVICE_COMPAT_MATRIX_EXPECTED_LEN 2226U" in app_source
-    assert "MEM_SERVICE_COMPAT_MATRIX_EXPECTED_CHECKSUM 0x20e8427fU" in app_source
+    assert "MEM_SERVICE_COMPAT_MATRIX_EXPECTED_CHECKSUM 0xa2c4edd5U" in app_source
     assert "MEM_SERVICE_COMPAT_BASELINE_V1_EXPECTED_LEN 1252U" in app_source
-    assert "MEM_SERVICE_COMPAT_BASELINE_V1_EXPECTED_CHECKSUM 0x2e21b1d6U" in app_source
+    assert "MEM_SERVICE_COMPAT_BASELINE_V1_EXPECTED_CHECKSUM 0xfb984e26U" in app_source
     assert "MEM_SERVICE_COMPAT_OLD_NEW_MATRIX_EXPECTED_LEN 1734U" in app_source
-    assert "MEM_SERVICE_COMPAT_OLD_NEW_MATRIX_EXPECTED_CHECKSUM 0x8e3cee6eU" in app_source
+    assert "MEM_SERVICE_COMPAT_OLD_NEW_MATRIX_EXPECTED_CHECKSUM 0x6ccb6ea3U" in app_source
     assert 'strcmp(argv[1], "compat-runtime-fixtures")' in app_source
     assert "mem_service_run_compat_runtime_fixture_check" in app_source
     assert 'strcmp(argv[1], "serving-fail-closed-fixtures")' in app_source
@@ -2314,8 +2321,8 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "mem_service_run_tcp_payload_fixture_source" in app_source
     assert "run_wire_schema_manifest" in app_source
     assert "run_wire_schema_fixture_check" in app_source
-    assert "MEM_SERVICE_WIRE_SCHEMA_MANIFEST_EXPECTED_LEN 17289U" in app_source
-    assert "MEM_SERVICE_WIRE_SCHEMA_MANIFEST_EXPECTED_CHECKSUM 0xe07a9225U" in app_source
+    assert "MEM_SERVICE_WIRE_SCHEMA_MANIFEST_EXPECTED_LEN 19323U" in app_source
+    assert "MEM_SERVICE_WIRE_SCHEMA_MANIFEST_EXPECTED_CHECKSUM 0x4016bbebU" in app_source
     assert "MEM_SERVICE_API_ABI_POLICY_EXPECTED_LEN 1025U" in app_source
     assert "MEM_SERVICE_API_ABI_POLICY_EXPECTED_CHECKSUM 0x5e460a87U" in app_source
     assert "MEM_SERVICE_ADMIN_OUTPUT_SCHEMA_EXPECTED_LEN 7648U" in app_source
@@ -2323,7 +2330,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "render_admin_output_schema" in app_source
     assert "run_admin_output_fixture_check" in app_source
     assert "MEM_SERVICE_UPGRADE_ROLLBACK_POLICY_EXPECTED_LEN 2144U" in app_source
-    assert "MEM_SERVICE_UPGRADE_ROLLBACK_POLICY_EXPECTED_CHECKSUM 0x13450492U" in app_source
+    assert "MEM_SERVICE_UPGRADE_ROLLBACK_POLICY_EXPECTED_CHECKSUM 0xce91aceeU" in app_source
     assert "render_upgrade_rollback_policy" in app_source
     assert "run_upgrade_rollback_fixture_check" in app_source
     assert "mem_service_run_upgrade_rollback_runtime_fixture_check" in app_source
@@ -2346,8 +2353,8 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "run_alert_fixture_check" in app_source
     assert "run_alert_integration_fixture_check" in app_source
     assert "MEM_SERVICE_RELEASE_VERSION \"0.1.0\"" in app_source
-    assert "MEM_SERVICE_PACKAGE_MANIFEST_EXPECTED_LEN 9814U" in app_source
-    assert "MEM_SERVICE_PACKAGE_MANIFEST_EXPECTED_CHECKSUM 0xfaf773b5U" in app_source
+    assert "MEM_SERVICE_PACKAGE_MANIFEST_EXPECTED_LEN 9960U" in app_source
+    assert "MEM_SERVICE_PACKAGE_MANIFEST_EXPECTED_CHECKSUM 0x56ce14ffU" in app_source
     assert 'strcmp(argv[1], "release-readiness")' in app_source
     assert 'strcmp(argv[1], "release-readiness-fixtures")' in app_source
     assert "render_release_readiness" in app_source
@@ -2425,7 +2432,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "package_format=installed-layout-v1" in release_manifest
     assert "package_manifest=share/lingqu/mem_service/package-manifest.txt" in release_manifest
     assert "service_version=0.1.0" in release_manifest
-    assert "package_manifest_checksum=0xfaf773b5" in release_manifest
+    assert "package_manifest_checksum=0x56ce14ff" in release_manifest
     assert "binary_version_command=version" in release_manifest
     assert "binary_version_contract=text-kv" in release_manifest
     assert "binary_version_gate=version-fixtures" in release_manifest
@@ -2561,7 +2568,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "admin_output_format=text-kv" in release_manifest
     assert "admin_metric_prefix=lingqu_mem_service_" in release_manifest
     assert "upgrade_rollback_policy=share/lingqu/mem_service/upgrade-rollback-policy.txt" in release_manifest
-    assert "upgrade_rollback_policy_checksum=0x13450492" in release_manifest
+    assert "upgrade_rollback_policy_checksum=0xce91acee" in release_manifest
     assert "upgrade_rollback_runtime_gate=upgrade-rollback-runtime-fixtures" in release_manifest
     assert "compat_runtime_gate=compat-runtime-fixtures" in release_manifest
     assert "serving_fail_closed_matrix=certified" in release_manifest
@@ -2585,11 +2592,11 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "client_abi_version=1" in release_manifest
     assert "client_record_abi_size=808" in release_manifest
     assert "compat_matrix=share/lingqu/mem_service/compat-matrix.txt" in release_manifest
-    assert "compat_matrix_checksum=0x20e8427f" in release_manifest
+    assert "compat_matrix_checksum=0xa2c4edd5" in release_manifest
     assert "compat_baseline=share/lingqu/mem_service/compat-baseline-v1.txt" in release_manifest
-    assert "compat_baseline_checksum=0x2e21b1d6" in release_manifest
+    assert "compat_baseline_checksum=0xfb984e26" in release_manifest
     assert "compat_old_new_matrix=share/lingqu/mem_service/compat-old-new-matrix.txt" in release_manifest
-    assert "compat_old_new_matrix_checksum=0x8e3cee6e" in release_manifest
+    assert "compat_old_new_matrix_checksum=0x6ccb6ea3" in release_manifest
     assert "deployment_smoke=deployment-fixtures" in release_manifest
     assert "host_deployment_manifest=share/lingqu/mem_service/deploy/linqu_mem_service.host.service" in release_manifest
     assert "systemd_unit=lib/systemd/system/linqu_mem_service.service" in release_manifest
@@ -2624,7 +2631,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     )
     assert "mem_service_compat_matrix_version=1" in compat_matrix
     assert "wire_version_current=1" in compat_matrix
-    assert "wire_schema_manifest_checksum=0xe07a9225" in compat_matrix
+    assert "wire_schema_manifest_checksum=0x4016bbeb" in compat_matrix
     assert "idempotency_conflict_status=version_conflict" in compat_matrix
     assert "idempotency_persistence=store-journal-and-full-snapshot" in compat_matrix
     assert "audit_log_persistence=store-journal-and-full-snapshot" in compat_matrix
@@ -2642,14 +2649,14 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "case=current-client-current-server:compat-runtime-fixtures" in compat_old_new
     assert "evidence=compat-runtime-fixtures" in compat_old_new
     assert "certification_limit=none" in compat_old_new
-    assert "wire_schema_manifest_len=17289" in release_manifest
-    assert "wire_schema_manifest_checksum=0xe07a9225" in release_manifest
+    assert "wire_schema_manifest_len=19323" in release_manifest
+    assert "wire_schema_manifest_checksum=0x4016bbeb" in release_manifest
     assert "admin_output_schema_len=7648" in release_manifest
     assert "admin_output_schema_checksum=0xd4f33080" in release_manifest
     assert "upgrade_rollback_policy_len=2144" in release_manifest
-    assert "upgrade_rollback_policy_checksum=0x13450492" in release_manifest
-    assert "package_manifest_len=9814" in release_manifest
-    assert "package_manifest_checksum=0xfaf773b5" in release_manifest
+    assert "upgrade_rollback_policy_checksum=0xce91acee" in release_manifest
+    assert "package_manifest_len=9960" in release_manifest
+    assert "package_manifest_checksum=0x56ce14ff" in release_manifest
     assert "release_script_root=share/lingqu/mem_service/scripts" in release_manifest
     assert (
         "release_script=share/lingqu/mem_service/scripts/"
@@ -2793,7 +2800,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "operation=query_training_artifact:97" in release_manifest
     assert "status=internal:10" in release_manifest
     assert "mem_service_wire_schema_manifest_version=1" in wire_schema_manifest
-    assert "operation_count=39" in wire_schema_manifest
+    assert "operation_count=41" in wire_schema_manifest
     assert "operation=mapping_transition:125" in wire_schema_manifest
     assert "operation=reference_transition:126" in wire_schema_manifest
     assert "operation=metrics:5" in wire_schema_manifest
@@ -2803,7 +2810,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "operation=restore_snapshot:8" in wire_schema_manifest
     assert "operation=restore_snapshot_page:9" in wire_schema_manifest
     assert "operation=inspect_object:18" in wire_schema_manifest
-    assert "field_count=224" in wire_schema_manifest
+    assert "field_count=256" in wire_schema_manifest
     assert "field=resolve_runtime_handoff.expected_owner type=u32 required=0" in wire_schema_manifest
     assert "field=query_execution_artifact.expected_owner type=u32 required=0" in wire_schema_manifest
     assert "field=query_training_artifact.expected_owner type=u32 required=0" in wire_schema_manifest
@@ -2855,7 +2862,12 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "rpm_package_payload=rpm-cpio+metadata" in package_manifest
     assert "rpm_package_gate=package-rpm-smoke" in package_manifest
     assert "rpm_package_runtime=requires-linux-rpm-toolchain" in package_manifest
-    assert "installed_file_count=57" in package_manifest
+    assert "license=LicenseRef-MITNC-1.0\n" in package_manifest
+    assert "license_file=share/lingqu/mem_service/LICENSE\n" in package_manifest
+    assert "file_class=license count=1\n" in package_manifest
+    assert "file_class=provider_private_headers count=2\n" in package_manifest
+    assert "installed_file_count=60\n" in package_manifest
+    assert (MEM_SERVICE_ROOT / "LICENSE").read_bytes() == (ROOT.parents[1] / "LICENSE").read_bytes()
     assert "pkgconfig=lib/pkgconfig/lingqu-mem-service.pc" in package_manifest
     assert "pkgconfig_name=lingqu-mem-service" in package_manifest
     assert "pkgconfig_cflags=-I${includedir}" in package_manifest
@@ -2959,7 +2971,7 @@ def test_mem_service_has_component_and_cli_entrypoints():
     assert "remote_payload_production_network_transport=not-certified" in package_manifest
     assert (
         "contract=upgrade-rollback-policy path=share/lingqu/mem_service/"
-        "upgrade-rollback-policy.txt checksum=0x13450492"
+        "upgrade-rollback-policy.txt checksum=0xce91acee"
     ) in package_manifest
     assert "required_gate=package-fixtures" in package_manifest
     assert "required_gate=upgrade-rollback-runtime-fixtures" in package_manifest

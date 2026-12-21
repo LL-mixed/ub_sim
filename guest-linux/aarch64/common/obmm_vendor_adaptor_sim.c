@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * Simulator vendor adaptor for libobmm.  Replaces the hardware-specific
  * vendor_adaptor.c from vendor/obmm at link time: the ub_sim guest has no

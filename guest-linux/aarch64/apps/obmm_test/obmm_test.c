@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 /*
  * linqu_obmm_test: run the upstream obmm-test framework (gitcode
  * obmm-ecology/obmm-test) inside the guest.

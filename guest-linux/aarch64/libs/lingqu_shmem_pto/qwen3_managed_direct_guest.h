@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: LicenseRef-MITNC-1.0 */
 #ifndef QWEN3_MANAGED_DIRECT_GUEST_H
 #define QWEN3_MANAGED_DIRECT_GUEST_H
 
